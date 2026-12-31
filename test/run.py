@@ -67,6 +67,10 @@ with sync_playwright() as p:
         mv('g2','g4',2); check('나쁜 수 평가','더 나은 수' in pg.inner_text('#grade'),pg.inner_text('#grade')); pg.screenshot(path='/tmp/solo_b.png')
         pg.click('#gradeBtn'); check('평가 끄기',mv('h2','h3',4) and not pg.is_visible('#grade') and '켜기' in pg.inner_text('#gradeBtn'))
         pg.click('#home'); pg.wait_for_selector('#setup:visible'); check('설정 기억',pg.input_value('#grade_')=='off' and pg.input_value('#mode')=='solo')
+        # 로그 서버: 코드가 없으면 아무것도 보내지 않고, 코드로 열면 글만 보낸다
+        sent=[]; pg.route('**/firestore.googleapis.com/**',lambda r:(sent.append((r.request.url,json.loads(r.request.post_data))),r.fulfill(json={})))
+        zz(3.5); check('코드 없으면 전송 안 함',not sent); pg.goto(URL+'README'); errs.clear(); pg.goto(URL+'#log=TESTCODE'); zz(3.5)
+        check('코드로 열면 자동 전송',len(sent)>=1 and '/chessLogs/TESTCODE/batches' in sent[0][0] and '"open"' in sent[0][1]['fields']['lines']['stringValue'] and pg.url==URL and pg.is_visible('#remote'))
         # 키 있으면: 마이크만, 평가를 말로
         pg.select_option('#grade_','on'); pg.fill('#key','SECRETKEY'); pg.click('#begin'); pg.wait_for_selector('#play:not([hidden])')
         check('마이크만 요청',pg.evaluate('asked.length==1&&asked[0].video===false'))
@@ -75,7 +79,11 @@ with sync_playwright() as p:
         socks[-1].send(json.dumps({'toolCall':{'functionCalls':[{'id':'1','name':'record_move','args':{'from':'b1','to':'c3'}}]}})); zz(4)
         check('말로 두기',len(hist())==4 and hist()[2]=='Nc3',hist())
         pg.click('#new'); zz(.5); check('새 게임',hist()==[] and '백으로' in pg.inner_text('#msg'))
-        check('페이지 오류 없음',not errs,errs); b.close(); print('ALL PASS' if ok else 'SOME FAILED'); sys.exit(not ok)
+        zz(3.2); al=json.dumps(sent); check('전송에 키와 사진 없음','SECRETKEY' not in al and 'grade' in al and '/9j/' not in al,len(al))
+        check('페이지 오류 없음',not errs,errs)
+        g2=c.new_page(); early=[]; g2.route('**/app.js*',lambda r:r.abort()); g2.route('**/firestore.googleapis.com/**',lambda r:(early.append(r.request.post_data),r.fulfill(json={}))); g2.goto(URL); g2.wait_for_timeout(8600)
+        check('앱이 안 떠도 알림',early and 'APP-NOT-LOADED' in early[0],early[:1])
+        b.close(); print('ALL PASS' if ok else 'SOME FAILED'); sys.exit(not ok)
     pg.goto(URL); pg.fill('#key','SECRETKEY'); pg.evaluate("localStorage.setItem('coach.chat','key')"); pg.reload(); pg.fill('#key','SECRETKEY'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
     pg.screenshot(path='/tmp/'+PART+'_s1.png')
     def corner(u,v):
@@ -126,7 +134,7 @@ with sync_playwright() as p:
     pg.click('#flag'); zz(.5)
     with pg.expect_download() as dl: pg.click('#send')
     dl.value.save_as('/tmp/coach-log.txt'); L=[json.loads(l) for l in open('/tmp/coach-log.txt')]; T={l['type'] for l in L}
-    check('로그 기록',{'start','board','read','move','unsure','undo','mismatch','told','coach','tool','FLAG'}<=T,T); check('로그에 키 없음',L[0]['settings']['key'] is True and 'SECRETKEY' not in open('/tmp/coach-log.txt').read())
+    check('로그 기록',{'start','board','read','move','unsure','undo','mismatch','told','coach','tool','FLAG'}<=T,T); check('로그에 키 없음',next(l for l in L if l['type']=='start')['settings']['key'] is True and 'SECRETKEY' not in open('/tmp/coach-log.txt').read())
     # 재연결
     socks[-1].send(json.dumps({'goAway':{'timeLeft':'5s'}})); zz(1.5)
     s=[g['setup'] for g in got if 'setup' in g]; check('이어받기 재연결',len(s)==2 and s[1]['sessionResumption'].get('handle')=='H1' and '연결됨' in pg.inner_text('#sLive'),pg.inner_text('#sLive'))

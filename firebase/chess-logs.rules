@@ -1,0 +1,7 @@
+// 다람쥐마을 Firestore 규칙의 마지막 두 닫는 괄호 바로 위에 넣는다. LOG_CODE는 실제 코드로 바꾸고, 저장소에는 자리 이름만 둔다.
+    // 체스 코치 로그: 코드를 아는 쪽만 쓰고 읽고 지운다
+    match /chessLogs/LOG_CODE/batches/{id} {
+      allow read, delete: if true;
+      allow create: if request.resource.data.keys().hasOnly(['s', 'n', 'at', 'lines'])
+        && request.resource.data.lines is string && request.resource.data.lines.size() < 900000;
+    }

@@ -2,10 +2,31 @@
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>체스 코치</title>
-<meta name="version" content="2026-12-31f">
+<meta name="version" content="2026-12-31g">
 <!-- 배포할 때마다 버전을 app.js의 VERSION, 위 meta, 아래 주소에서 함께 바꾼다. 브라우저가 옛 파일과 새 파일을 섞어 쓰지 않게 한다. -->
-<script type="importmap">{"imports":{"./vision.js":"./vision.js?v=2026-12-31f","./engine.js":"./engine.js?v=2026-12-31f","./live.js":"./live.js?v=2026-12-31f","./log.js":"./log.js?v=2026-12-31f"}}</script>
+<script type="importmap">{"imports":{"./vision.js":"./vision.js?v=2026-12-31g","./engine.js":"./engine.js?v=2026-12-31g","./live.js":"./live.js?v=2026-12-31g","./log.js":"./log.js?v=2026-12-31g"}}</script>
 <script>
+// 로그 서버 (Firebase Firestore). 주소 끝에 #log=코드 를 붙여 연 폰에서만 켜진다. 코드는 이 저장소에 적지 않는다.
+window.coachLog = {
+  url: 'https://firestore.googleapis.com/v1/projects/daramjwi-maeul-e8d53/databases/(default)/documents/chessLogs/',
+  code() { try { return localStorage.getItem('coach.log') || ''; } catch { return ''; } },
+  set(c) { try { c ? localStorage.setItem('coach.log', c) : localStorage.removeItem('coach.log'); } catch {} },
+  session: new Date().toISOString(), n: 0,
+  // 성공하면 true. 사진은 부르는 쪽에서 빼고 준다.
+  post(lines) {
+    if (!this.code() || !lines) return Promise.resolve(true);
+    const fields = { s: { stringValue: this.session }, n: { integerValue: String(this.n++) }, at: { timestampValue: new Date().toISOString() }, lines: { stringValue: lines } };
+    return fetch(this.url + encodeURIComponent(this.code()) + '/batches', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fields }), keepalive: lines.length < 15000 })
+      .then(r => { this.state = r.ok ? 'ok' : 'HTTP ' + r.status; return r.ok; }, () => { this.state = 'offline'; return false; });
+  },
+};
+{
+  const m = location.hash.match(/^#log=([\w-]+)$/);
+  if (m) { coachLog.set(m[1] === 'off' ? '' : m[1]); history.replaceState(null, '', location.pathname + location.search); }
+  // 앱 코드가 아예 뜨지 않은 경우도 알 수 있게, 여기서 따로 오류를 모아 보낸다.
+  const early = []; addEventListener('error', e => { if (!window.coachReady) early.push(e.message || '파일을 불러오지 못함: ' + (e.target?.src ?? '')); }, true);
+  setTimeout(() => { if (!window.coachReady) coachLog.post(JSON.stringify({ t: new Date().toISOString(), type: 'APP-NOT-LOADED', errors: early, version: document.querySelector('meta[name=version]').content, agent: navigator.userAgent })); }, 8000);
+}
 // 예전 버전의 오류로 키가 주소에 들어갔다면 바로 지우고 알린다.
 if (/[?&]password=./.test(location.search)) { history.replaceState(null, '', location.pathname); addEventListener('DOMContentLoaded', () => { document.getElementById('leak').hidden = false; }); }
 </script>
@@ -63,7 +84,8 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
     <small>무료 등급에서는 보낸 음성과 사진이 Google 제품 개선에 쓰이고 사람이 검토할 수 있습니다.</small></label>
   <button class="main" id="begin">카메라 켜기</button>
   <div><div class="row"><button type="button" id="send0">로그 보내기</button><button type="button" id="wipe">로그 지우기</button></div>
-  <small>최근 5번의 기보, 판 사진, 코치와 나눈 말의 글이 이 브라우저에만 기록됩니다. 소리와 API 키는 기록하지 않고, 직접 보내기 전에는 어디로도 나가지 않습니다.</small></div><p id="err" role="alert" style="color:var(--bad);margin:0"></p>
+  <p id="remote" hidden style="margin:8px 0">문제를 바로 찾을 수 있게 <b>로그를 자동으로 보내는 중</b>입니다. 오류, 기보, 코치와 나눈 말의 글을 보내고, 사진은 <b>문제 표시</b>를 눌렀을 때만 보냅니다. <button type="button" id="remoteOff">자동 전송 끄기</button></p>
+  <small>최근 5번의 기보, 판 사진, 코치와 나눈 말의 글이 이 브라우저에만 기록됩니다. 소리와 API 키는 기록하지 않고, 자동 전송을 켜지 않았다면 직접 보내기 전에는 어디로도 나가지 않습니다.</small></div><p id="err" role="alert" style="color:var(--bad);margin:0"></p>
 </form>
 <main id="play" hidden>
   <div><div id="cam"><video id="v" playsinline muted></video><canvas id="ov"></canvas></div></div>
@@ -79,4 +101,4 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
     </div>
   </div>
 </main>
-<script type="module" src="app.js?v=2026-12-31f"></script></body></html>
+<script type="module" src="app.js?v=2026-12-31g"></script></body></html>

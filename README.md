@@ -7,6 +7,7 @@
 - `docs/live.js` Gemini Live 음성 연결(마이크는 버튼을 누를 때만, 또는 "코치"라고 부를 때만 응답), 애매할 때 `gemini-3.8-flash`로 사진 확인.
 - `docs/app.js` 화면, 게임 진행, 코치 지시문과 도구.
 - `docs/log.js` 기보, 판 사진, 코치 말, 오류를 브라우저에만 기록. `test/readlog.py`로 읽는다.
+- 로그 서버: `#log=코드`를 붙여 연 폰에서만 Firestore `chessLogs/코드/batches`로 글을 보낸다. 사진은 문제 표시 때만. 규칙은 `firebase/chess-logs.rules`, 읽기는 `test/livelog.py`. 코드는 저장소에 올리지 않는다.
 
 ## 열기
 카메라는 https 또는 localhost에서만 열린다.

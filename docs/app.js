@@ -4,7 +4,7 @@ import { Engine } from './engine.js';
 import { Live, askVision } from './live.js';
 import { log, hide, send, clear } from './log.js';
 
-const VERSION = '2026-12-31f';
+const VERSION = '2026-12-31g';
 // 화면과 코드의 버전이 다르면(브라우저 캐시) 새 화면을 한 번 다시 받는다.
 if (document.querySelector('meta[name=version]')?.content !== VERSION && !location.search.includes('fresh=')) {
   location.replace(location.pathname + '?fresh=' + VERSION); throw new Error('새 버전을 받는 중');
@@ -22,6 +22,8 @@ function keyView() {
   $('tail').textContent = k ? '끝자리 ' + k.slice(-4) : '';
 }
 keyView();
+const remoteView = () => { $('remote').hidden = !window.coachLog.code(); };
+remoteView(); $('remoteOff').onclick = () => { window.coachLog.set(''); remoteView(); };
 const solo = () => cfg.mode === 'solo';
 function modeView() {
   const on = $('mode').value === 'solo';
@@ -373,6 +375,7 @@ function endTurn() {
   if (!fresh) { log('coach', { text: $('said').textContent }); recent.push($('said').textContent.trim().slice(0, 120)); if (recent.length > 3) recent.shift(); }
   fresh = true;
 }
+window.coachReady = true; hide(store.get('key') || ''); log('open', { version: VERSION, agent: navigator.userAgent });
 function said(t) { const s = $('said'); if (fresh) { s.textContent = ''; fresh = false; } s.textContent += t; }
 function persona() {
   return `너는 체스판 옆에 앉은 다정하고 유쾌한 체스 코치다. 항상 한국어로, 짧고 쉬운 말로, 한두 문장만 말한다.
