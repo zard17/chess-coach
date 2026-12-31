@@ -74,7 +74,7 @@ with sync_playwright() as p:
         check('말로 두기',len(hist())==4 and hist()[2]=='Nc3',hist())
         pg.click('#new'); zz(.5); check('새 게임',hist()==[] and '백으로' in pg.inner_text('#msg'))
         check('페이지 오류 없음',not errs,errs); b.close(); print('ALL PASS' if ok else 'SOME FAILED'); sys.exit(not ok)
-    pg.goto(URL); pg.fill('#key','SECRETKEY'); pg.select_option('#chat','all'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
+    pg.goto(URL); pg.fill('#key','SECRETKEY'); pg.evaluate("localStorage.setItem('coach.chat','key')"); pg.reload(); pg.fill('#key','SECRETKEY'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
     pg.screenshot(path='/tmp/'+PART+'_s1.png')
     def corner(u,v):
         q=pg.evaluate('([u,v])=>project(u,v)',[u,v]); r=pg.locator('#ov').bounding_box(); pg.mouse.click(r['x']+q[0]/1280*r['width'],r['y']+q[1]/720*r['height'])
@@ -94,7 +94,9 @@ with sync_playwright() as p:
     pg.evaluate('S.light=0'); zz(2)
     pg.screenshot(path='/tmp/'+PART+'_s3.png')
     texts=[g['realtimeInput']['text'] for g in got if 'text' in g.get('realtimeInput',{})]
-    check('코치 알림 전송',len(texts)>=3,texts[-1] if texts else '')
+    check('첫인사','시작 인사' in texts[0],len(texts))
+    check('기본 설정에서 매 수마다 말함',len(texts)==len(LINE)+1,(len(texts),texts[1:3]))
+    check('코치 말이 화면에 나옴','살펴볼까요' in pg.inner_text('#said'))
     aud=lambda:sum(1 for g in got if any(base64.b64decode(g.get('realtimeInput',{}).get('audio',{}).get('data',''))))
     check('버튼 전에는 마이크 닫힘',aud()==0)
     check('알림에 둘 수 있는 첫 수만',all('추천 수: ' not in t or t.count('→')<=3 for t in texts) and not any(x in ' '.join(texts) for x in ('엔진 추천','exd4 ')))

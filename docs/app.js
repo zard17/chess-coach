@@ -4,13 +4,13 @@ import { Engine } from './engine.js';
 import { Live, askVision } from './live.js';
 import { log, hide, send, clear } from './log.js';
 
-const VERSION = '2026-12-31d';
+const VERSION = '2026-12-31e';
 
 const $ = id => document.getElementById(id), v = $('v'), ov = $('ov');
 const VISION_MODEL = 'gemini-3.8-flash';
 const NAME = { p: '폰', n: '나이트', b: '비숍', r: '룩', q: '퀸', k: '킹' }, SIDE = { w: '백', b: '흑' };
 const GLYPH = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
-const cfg = {}, FIELDS = ['key', 'side_', 'hint', 'chat', 'mic', 'model', 'mode', 'level', 'grade_'];
+const cfg = {}, FIELDS = ['key', 'side_', 'hint', 'talk_', 'mic', 'model', 'mode', 'level', 'grade_'];
 const store = { get: k => { try { return localStorage.getItem('coach.' + k); } catch { return null; } }, set: (k, x) => { try { localStorage.setItem('coach.' + k, x); } catch {} } };
 for (const f of FIELDS) { const s = store.get(f); if (s) $(f).value = s; }
 function keyView() {
@@ -57,7 +57,7 @@ $('setup').onsubmit = async e => {
     engine = new Engine(); tag('sEng', '엔진 준비', 'ok');
     if (cfg.key) {
       live = new Live({ key: cfg.key, model: cfg.model, system: persona(), tools: TOOLS, micMode: cfg.mic, on: {
-        status: (t, c) => tag('sLive', t, c), said, log, turn: endTurn, tool, stale: i => !playing || (i.valid ? !i.valid() : i.fen !== game.fen()),
+        status: (t, c) => { tag('sLive', t, c); if (c === 'bad') msg(t); log('live', { text: t }); }, said, log, turn: endTurn, tool, stale: i => !playing || (i.valid ? !i.valid() : i.fen !== game.fen()),
         listening: on => { $('talk').textContent = on ? '듣는 중 (누르면 끝)' : '말하기'; $('talk').className = on ? 'main' : ''; } } });
       $('talk').textContent = cfg.mic === 'ptt' ? '말하기' : '마이크 끄기';
       await live.start(stream);
@@ -107,7 +107,10 @@ $('go').onclick = () => {
   // 진행 중인 판을 다시 맞춘 것이면 지금 화면을 현재 국면으로 본다.
   refs = []; refs[ply()] = view(); know = ply() ? null : learn(refs[0], corners, game); warned = ''; banned.clear(); steady = 0; prev = null;
   log('board', { corners, video: [v.videoWidth, v.videoHeight], fen: game.fen(), frame: photo() });
+  talkView(); showGrade('');
   msg(SIDE[game.turn()] + ' 차례예요.'); draw(); render(); think();
+  // 첫인사로 소리가 나는지 바로 알 수 있게 한다.
+  if (!ply()) tell('카메라로 판을 잘 보고 있고 게임이 시작됨. 시작 인사를 한 문장으로 짧게 해 줘.', () => ply() <= 2);
 };
 $('recal').onclick = calibrate;
 
@@ -226,30 +229,40 @@ function tell(body, valid) {
 }
 
 async function review(before, m) {
-  const fen = game.fen();
+  const fen = game.fen(), n = ply();
+  // 분석하고 말할 차례를 기다리는 사이에 한 수가 더 두어져도 알림을 버리지 않는다.
+  const valid = () => game.history()[n - 1] === m.san && ply() - n <= 1;
   try {
-    const over = game.isGameOver();
-    const [was, now] = await Promise.all([think(before), over ? [] : think(fen)]);
-    if (game.fen() !== fen) return;
-    const mover = SIDE[m.color], other = m.color === 'w' ? 'b' : 'w';
+    const over = game.isGameOver(), [was, now] = await Promise.all([think(before), over ? [] : think(fen)]);
+    if (!valid()) return;
+    const mover = SIDE[m.color], other = m.color === 'w' ? 'b' : 'w', mine = helped(m.color);
+    const g = judge(before, m, was, now, over), open = cfg.hint === 'move';
+    showGrade(mine && cfg.talk_ !== 'ask' ? `${say(m)}: ${g.name}.${open ? g.better : ''}` : '', g.c);
     let why = null;
-    if (over) why = game.isCheckmate() ? `체크메이트. ${mover} 승리` : '무승부로 끝남';
-    else {
-      const loss = was[0] && now[0] ? was[0].score + now[0].score : 0;
-      if (now[0]?.mate > 0 && now[0].mate <= 3 && helped(other)) why = `${SIDE[other]}에게 ${now[0].mate}수 안에 체크메이트 기회가 있음`;
-      else if (loss >= 150 && helped(m.color)) why = `${mover}의 방금 수가 큰 실수. 상대가 다음에 ${say(first(fen, now[0]))} 로 응수할 수 있음`;
-      else if (loss >= 150 && helped(other)) why = `${mover}이 실수해서 ${SIDE[other]}에게 기회가 생김`;
-      else if (game.isCheck() && helped(other)) why = `${SIDE[other]}이 체크를 당함`;
-    }
-    if (cfg.chat === 'ask' || (!why && cfg.chat === 'key')) return;
-    if (told.has(fen)) return;
+    if (over) why = ending();
+    else if (now[0]?.mate > 0 && now[0].mate <= 3 && helped(other)) why = `${SIDE[other]}에게 ${now[0].mate}수 안에 체크메이트 기회가 있음.`;
+    else if (g.loss >= 150 && mine) why = `엔진 평가: ${g.name}. 상대가 다음에 ${say(first(fen, now[0]))} 로 응수할 수 있음.${open ? g.better : ''}`;
+    else if (g.loss >= 150 && helped(other)) why = `${mover}이 실수해서 ${SIDE[other]}에게 기회가 생김.`;
+    else if (game.isCheck() && helped(other)) why = `${SIDE[other]}이 체크를 당함.`;
+    // '매 수마다'는 돕는 쪽이 둔 수를 평가하고, 상대가 둔 뒤에는 생각할 거리를 준다.
+    else if (cfg.talk_ === 'all') why = mine ? `엔진 평가: ${g.name}.${open ? g.better : ''} 이 수를 짧게 평가해 줘.` : '특별한 위험은 없음.';
+    log('review', { san: m.san, name: g.name, loss: g.loss, why, talk: cfg.talk_ });
+    if (cfg.talk_ === 'ask' || !why || told.has(fen)) return;
     told.add(fen);
-    tell(`방금 ${mover} ${say(m)}. ${over ? '' : `이제 ${SIDE[other]} 차례.`} ${why ?? '특별한 일 없음'}.${now[0] && helped(other) ? ' ' + advice(fen, now[0], 1) : ''}`);
+    tell(`방금 ${mover} ${say(m)}. ${over ? '' : `이제 ${SIDE[other]} 차례.`} ${why}${now[0] && !mine ? ' ' + advice(fen, now[0], 1) : ''}`, valid);
   } catch (e) { log('error', { text: 'review: ' + e.message }); }
 }
+const TALK = { all: '매 수마다', key: '중요할 때만', ask: '물어볼 때만' };
+const talkView = () => { $('talkBtn').hidden = solo(); $('talkBtn').textContent = '훈수: ' + TALK[cfg.talk_]; };
+$('talkBtn').onclick = () => {
+  const k = Object.keys(TALK); cfg.talk_ = k[(k.indexOf(cfg.talk_) + 1) % 3]; store.set('talk_', cfg.talk_); $('talk_').value = cfg.talk_; talkView();
+  if (cfg.talk_ === 'ask') { showGrade(''); if (live) live.queued = null; }
+};
+
 // ---------- 혼자 연습 ----------
 const LEVEL = { easy: { skill: 0, depth: 2, random: .35 }, mid: { skill: 4, depth: 6, random: 0 }, hard: { skill: 20, depth: 14, random: 0 } };
 function startSolo() {
+  talkView();
   playing = true; $('cam').parentElement.hidden = true; $('play').classList.add('solo'); $('calib').hidden = $('recal').hidden = true;
   $('game').hidden = false; $('game').style.display = 'grid'; gradeView(); showGrade('');
   log('solo', { level: cfg.level }); msg('백으로 두세요. 옮길 말을 누르고 도착 칸을 누르면 됩니다.'); render(); think();
@@ -272,17 +285,19 @@ async function afterSolo(before, m) {
   } else showGrade('');
   if (!over && game.fen() === fen) reply(fen);
 }
-function grade(before, m, was, now, over, fen, valid) {
-  const cap = x => Math.max(-1000, Math.min(1000, x)), best = first(before, was[0]);
-  const loss = over ? (game.isCheckmate() ? 0 : Math.max(0, cap(was[0].score))) : Math.max(0, cap(was[0].score) + cap(now[0].score));
-  const missed = was[0].mate > 0 && !game.isCheckmate() && !(now[0]?.mate < 0);
-  const same = best.san === m.san || (over && game.isCheckmate());
+function judge(before, m, was, now, over) {
+  const cap = x => Math.max(-1000, Math.min(1000, x)), best = first(before, was[0]), won = game.isCheckmate();
+  const loss = over ? (won ? 0 : Math.max(0, cap(was[0].score))) : Math.max(0, cap(was[0].score) + cap(now[0].score));
+  const missed = was[0].mate > 0 && !won && !(now[0]?.mate < 0), same = best.san === m.san || won;
   const [name, c] = same ? ['최고의 수', 'good'] : missed ? ['체크메이트 기회를 놓친 수', 'bad'] : loss <= 50 ? ['좋은 수', 'good'] : loss <= 100 ? ['괜찮은 수', ''] : loss <= 200 ? ['아쉬운 수', ''] : loss <= 350 ? ['실수', 'bad'] : ['큰 실수', 'bad'];
-  const better = !same && (missed || loss > 50) ? ` 더 나은 수: ${say(best)}` : '';
-  const risk = now[0] && loss > 100 ? ` 상대가 노릴 수 있는 수: ${say(first(fen, now[0]))}.` : '';
-  log('grade', { san: m.san, name, loss, best: best.san });
-  showGrade(`${say(m)}: ${name}.${better}`, c);
-  if (!over && !told.has(fen)) { told.add(fen); tell(`사용자(백)가 방금 둔 수: ${say(m)}. 엔진 평가: ${name}.${better}${better ? '.' : ''}${risk} 이 수를 짧게 평가해 줘.`, valid); }
+  return { loss: same ? 0 : loss, name, c, best, better: !same && (missed || loss > 50) ? ` 더 나은 수: ${say(best)}.` : '' };
+}
+function grade(before, m, was, now, over, fen, valid) {
+  const g = judge(before, m, was, now, over);
+  const risk = now[0] && g.loss > 100 ? ` 상대가 노릴 수 있는 수: ${say(first(fen, now[0]))}.` : '';
+  log('grade', { san: m.san, name: g.name, loss: g.loss, best: g.best.san });
+  showGrade(`${say(m)}: ${g.name}.${g.better}`, g.c);
+  if (!over && !told.has(fen)) { told.add(fen); tell(`사용자(백)가 방금 둔 수: ${say(m)}. 엔진 평가: ${g.name}.${g.better}${risk} 이 수를 짧게 평가해 줘.`, valid); }
 }
 async function reply(fen) {
   msg('AI가 생각하고 있어요.');
