@@ -4,7 +4,7 @@
 
 - `docs/vision.js` 고정된 카메라의 전후 화면을 칸별로 비교해 합법수를 고른다.
 - `docs/engine.js` Stockfish 19 lite (브라우저 안에서 실행).
-- `docs/live.js` Gemini Live 음성 연결, 애매할 때 `gemini-3.8-flash`로 사진 확인.
+- `docs/live.js` Gemini Live 음성 연결(마이크는 버튼을 누를 때만, 또는 "코치"라고 부를 때만 응답), 애매할 때 `gemini-3.8-flash`로 사진 확인.
 - `docs/app.js` 화면, 게임 진행, 코치 지시문과 도구.
 
 ## 열기

@@ -7,9 +7,11 @@ const WORKLET = `registerProcessor('mic', class extends AudioWorkletProcessor {
     if (this.n === 1600) { this.port.postMessage(this.b.slice().buffer); this.n = 0; } } return true; } })`;
 
 export class Live {
-  // on: {status(text, state), heard(text), said(text), turn(), tool(name, args) -> object}
-  constructor({ key, model, system, tools, on }) {
-    Object.assign(this, { key, model, system, tools, on });
+  // on: {status(text, state), said(text), turn(), listening(bool), stale(item) -> bool, tool(name, args) -> object}
+  // micMode 'ptt': 버튼을 눌렀을 때만 마이크를 보낸다. 'call': 늘 듣되 "코치"라고 부른 말에만 소리를 낸다.
+  constructor({ key, model, system, tools, on, micMode }) {
+    Object.assign(this, { key, model, system, tools, on, micMode });
+    this.listening = false; this.approved = false; this.dropping = false; this.held = []; this.heard = '';
     this.handle = null; this.ready = false; this.closed = false; this.tries = 0; this.queued = null;
     this.playing = new Set(); this.nextAt = 0; this.generating = false; this.muted = false;
   }
@@ -21,7 +23,14 @@ export class Live {
     await this.mic.audioWorklet.addModule(url); URL.revokeObjectURL(url);
     const node = new AudioWorkletNode(this.mic, 'mic');
     this.mic.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(node);
-    node.port.onmessage = e => { if (!this.muted) this.send({ realtimeInput: { audio: { data: b64(e.data), mimeType: 'audio/pcm;rate=16000' } } }); };
+    let idle = 0;
+    node.port.onmessage = e => {
+      const open = this.micMode === 'ptt' ? this.listening : !this.muted;
+      // 입력이 120초 없으면 서버가 연결을 끊으므로, 마이크가 닫혀 있으면 20초마다 무음을 보낸다.
+      if (!open && ++idle < 200) return;
+      if (!open) new Uint8Array(e.data).fill(0);
+      idle = 0; this.send({ realtimeInput: { audio: { data: b64(e.data), mimeType: 'audio/pcm;rate=16000' } } });
+    };
     this.connect();
   }
   connect() {
@@ -34,6 +43,8 @@ export class Live {
       generationConfig: { responseModalities: ['AUDIO'] },
       systemInstruction: { parts: [{ text: this.system }] },
       tools: [{ functionDeclarations: this.tools }],
+      // 주변 소리가 코치의 말을 끊고 처음부터 다시 말하게 만들지 않게 한다.
+      realtimeInputConfig: { activityHandling: 'NO_INTERRUPTION' },
       inputAudioTranscription: {}, outputAudioTranscription: {},
       contextWindowCompression: { slidingWindow: {} },
       sessionResumption: this.handle ? { handle: this.handle } : {},
@@ -44,7 +55,7 @@ export class Live {
     };
     ws.onclose = e => {
       if (ws !== this.ws || this.closed) return;
-      const wasReady = this.ready; this.ready = false; this.generating = false;
+      const wasReady = this.ready; this.ready = false; this.reset();
       if (wasReady) this.tries = 0;
       // 이어받기 표가 낡았으면 새 대화로 다시 붙는다.
       else if (this.handle) this.handle = null;
@@ -55,24 +66,40 @@ export class Live {
     };
   }
   send(o) { if (this.ready && this.ws.readyState === 1) { this.ws.send(JSON.stringify(o)); return true; } return false; }
-  frame(jpeg64) { if (this.ws?.bufferedAmount < 300000) this.send({ realtimeInput: { video: { data: jpeg64, mimeType: 'image/jpeg' } } }); }
-  // 코치가 말하는 중이면 끝난 뒤에 최신 알림 하나만 보낸다.
-  notify(text) { this.queued = text; this.flush(); }
-  flush() {
-    if (!this.queued || this.generating || this.playing.size || !this.ready) return;
-    if (this.send({ realtimeInput: { text: this.queued } })) this.queued = null;
+  listen(on) {
+    clearTimeout(this.timer);
+    if (on && !this.ready) return;
+    if (on) { this.hush(); this.dropping = this.generating; this.queued = null; this.timer = setTimeout(() => this.listen(false), 12000); }
+    else if (this.listening) this.send({ realtimeInput: { audioStreamEnd: true } });
+    this.listening = on; this.on.listening(on);
   }
+  // 코치가 말하는 중이면 끝난 뒤에 최신 알림 하나만 보낸다.
+  // item: {text, fen}
+  notify(item) { this.queued = item; this.flush(); }
+  flush() {
+    if (this.queued && this.on.stale(this.queued)) this.queued = null;
+    if (!this.queued || this.generating || this.listening || this.playing.size || !this.ready) return;
+    if (this.send({ realtimeInput: { text: this.queued.text } })) { this.queued = null; this.approve(); this.generating = true; this.watch(); }
+  }
+  // 주변 대화에 만든 대답은 소리로 내지 않고 버린다.
+  approve() { this.approved = true; for (const f of this.held) f(); this.held = []; }
+  allowed() { return this.micMode === 'ptt' || this.approved; }
+  emit(f) { if (this.dropping) return; if (this.allowed()) f(); else this.held.push(f); }
+  reset() { this.generating = this.approved = this.dropping = false; this.held = []; this.heard = ''; }
+  // 코치가 대답하지 않기로 하면 끝 신호가 없을 수 있어, 조용하면 차례를 끝낸다.
+  watch() { clearTimeout(this.quiet); this.quiet = setTimeout(() => { this.reset(); this.flush(); }, 15000); }
   async receive(m) {
+    this.watch();
     if (m.setupComplete) { this.ready = true; this.on.status('코치 연결됨', 'ok'); this.flush(); }
     if (m.sessionResumptionUpdate?.resumable && m.sessionResumptionUpdate.newHandle) this.handle = m.sessionResumptionUpdate.newHandle;
     if (m.goAway) { this.ready = false; const old = this.ws; this.connect(); old.close(); return; }
     const c = m.serverContent;
     if (c) {
       if (c.interrupted) { this.hush(); this.generating = false; }
-      for (const p of c.modelTurn?.parts ?? []) if (p.inlineData) { this.generating = true; this.play(p.inlineData.data); }
-      if (c.inputTranscription?.text) this.on.heard(c.inputTranscription.text);
-      if (c.outputTranscription?.text) this.on.said(c.outputTranscription.text);
-      if (c.turnComplete) { this.generating = false; this.on.turn(); this.flush(); }
+      for (const p of c.modelTurn?.parts ?? []) if (p.inlineData) { this.generating = true; if (this.listening && !this.dropping) this.listen(false); this.emit(() => this.play(p.inlineData.data)); }
+      if (c.inputTranscription?.text) { this.heard += c.inputTranscription.text; if (/코\s*치|coach/i.test(this.heard)) this.approve(); }
+      if (c.outputTranscription?.text) this.emit(() => this.on.said(c.outputTranscription.text));
+      if (c.turnComplete) { this.reset(); this.on.turn(); this.flush(); }
     }
     if (m.toolCall) {
       const ws = this.ws;
@@ -92,7 +119,7 @@ export class Live {
     this.playing.add(src); src.onended = () => { this.playing.delete(src); this.flush(); };
   }
   hush() { for (const s of this.playing) { s.onended = null; s.stop(); } this.playing.clear(); this.nextAt = 0; }
-  stop() { this.closed = true; this.ready = false; this.ws?.close(); if (this.out) this.hush(); this.out?.close(); this.mic?.close(); }
+  stop() { clearTimeout(this.timer); clearTimeout(this.quiet); this.closed = true; this.ready = false; this.ws?.close(); if (this.out) this.hush(); this.out?.close(); this.mic?.close(); }
 }
 
 // 색 차이로 확신이 없을 때 전후 사진을 보여 주고 후보 중에서 고르게 한다.

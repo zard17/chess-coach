@@ -117,3 +117,32 @@ export function matchMove(game, d, banned = new Set()) {
   }
   return { kind: 'unsure', candidates: one.slice(0, 10).map(c => c.moves[0]) };
 }
+
+// 시작 배치에서 흰말, 검은말, 빈칸의 모습을 익혀 두고, 기록된 국면과 실제 판이 어긋났는지 살핀다.
+function looks(img, corners, base) {
+  const H = homography(corners), gx = H(.6, .5).y - H(.4, .5).y, gy = H(.5, .6).y - H(.5, .4).y;
+  // 말의 밑동이 있는 카메라 쪽 부분만 본다. 뒤쪽은 앞줄 말의 머리에 가려진다.
+  const ox = Math.abs(gx) > Math.abs(gy) ? Math.sign(gx) * 3 : 0, oy = ox ? 0 : Math.sign(gy) * 3;
+  const off = [0, 1, 2].map(c => { if (!base) return 0; const s = []; for (let i = c; i < img.length; i += 51) s.push(img[i] - base[i]); return median(s); });
+  return Array.from({ length: 64 }, (_, k) => {
+    const f = [0, 0, 0]; let l = 0, l2 = 0, n = 0;
+    for (let y = 7 + oy; y < 17 + oy; y++) for (let x = 7 + ox; x < 17 + ox; x++) {
+      const o = (((k >> 3) * CELL + y) * SIZE + (k % 8) * CELL + x) * 3; let v = 0;
+      for (let c = 0; c < 3; c++) { const q = img[o + c] - off[c]; f[c] += q; v += q / 3; }
+      l += v; l2 += v * v; n++;
+    }
+    return [...f.map(v => v / n), 2 * Math.sqrt(Math.max(0, l2 / n - (l / n) ** 2))];
+  });
+}
+const kinds = game => game.board().flat().map(p => p ? p.color : '.');
+export const learn = (img, corners, game) => ({ base: img, f: looks(img, corners), k: kinds(game) });
+export function mismatches(know, img, corners, game) {
+  const now = looks(img, corners, know.base), want = kinds(game), out = [];
+  for (let i = 0; i < 64; i++) {
+    const shade = ((i >> 3) + i) % 2, d = { w: 1e9, b: 1e9, '.': 1e9 };
+    for (let j = 0; j < 64; j++) if (((j >> 3) + j) % 2 === shade) d[know.k[j]] = Math.min(d[know.k[j]], Math.hypot(...now[i].map((v, c) => v - know.f[j][c])));
+    const best = Math.min(d.w, d.b, d['.']);
+    if (d[want[i]] > 20 && d[want[i]] > 2 * best) out.push('abcdefgh'[i % 8] + (8 - (i >> 3)));
+  }
+  return out;
+}

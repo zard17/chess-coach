@@ -43,8 +43,10 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
   <label>도와줄 쪽<select id="side_"><option value="w">백</option><option value="b">흑</option><option value="both">둘 다</option></select></label>
   <label>훈수 방식<select id="hint"><option value="hint">힌트만 (답은 말하지 않기)</option><option value="move">좋은 수까지 알려주기</option></select></label>
   <label>먼저 말 걸기<select id="chat"><option value="key">중요한 순간에만</option><option value="all">매 수마다</option><option value="ask">물어볼 때만</option></select></label>
+  <label>마이크<select id="mic"><option value="ptt">말하기 버튼을 눌렀을 때만 듣기</option><option value="call">계속 듣고 "코치"라고 부르면 답하기</option></select>
+    <small>주변이 시끄러우면 버튼 방식이 좋습니다.</small></label>
   <label>모델<select id="model"><option value="gemini-4-live">Gemini 4 Live (무료 등급 가능)</option><option value="gemini-live-1">Gemini Live 1 (유료 키 전용)</option></select>
-    <small>무료 등급에서는 보낸 음성과 영상이 Google 제품 개선에 쓰이고 사람이 검토할 수 있습니다.</small></label>
+    <small>무료 등급에서는 보낸 음성과 사진이 Google 제품 개선에 쓰이고 사람이 검토할 수 있습니다.</small></label>
   <button class="main">카메라 켜기</button><p id="err" role="alert" style="color:var(--bad);margin:0"></p>
 </form>
 <main id="play" hidden>
@@ -56,7 +58,7 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
     <div id="game" hidden style="display:grid;gap:10px">
       <div id="said"><span class="dim">코치의 말이 여기에 나옵니다.</span></div>
       <div id="board"></div><div id="moves"></div>
-      <div class="row"><button id="undo">한 수 취소</button><button id="ask" class="main">힌트 줘</button><button id="mute">마이크 끄기</button><button id="recal">판 다시 맞추기</button><button id="new">새 게임</button></div>
+      <div class="row"><button id="undo">한 수 취소</button><button id="ask" class="main">힌트 줘</button><button id="talk">말하기</button><button id="recal">판 다시 맞추기</button><button id="new">새 게임</button></div>
     </div>
   </div>
 </main>

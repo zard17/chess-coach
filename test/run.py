@@ -70,7 +70,10 @@ with sync_playwright() as p:
     pg.screenshot(path='/tmp/'+PART+'_s3.png')
     texts=[g['realtimeInput']['text'] for g in got if 'text' in g.get('realtimeInput',{})]
     check('코치 알림 전송',len(texts)>=3,texts[-1] if texts else '')
-    check('음성/영상 전송',any('audio' in g.get('realtimeInput',{}) for g in got) and any('video' in g.get('realtimeInput',{}) for g in got))
+    aud=lambda:sum(1 for g in got if any(base64.b64decode(g.get('realtimeInput',{}).get('audio',{}).get('data',''))))
+    check('버튼 전에는 마이크 닫힘',aud()==0)
+    check('알림에 둘 수 있는 첫 수만',all('추천 수: ' not in t or t.count('→')<=3 for t in texts) and not any(x in ' '.join(texts) for x in ('엔진 추천','exd4 ')))
+    check('판 어긋남 오경보 없음','달라' not in pg.inner_text('#msg'),pg.inner_text('#msg'))
     if PART=='moves':
         check('페이지 오류 없음',not errs,errs); b.close(); print('ALL PASS' if ok else 'SOME FAILED'); sys.exit(not ok)
     # 실제로 무른 수
@@ -78,10 +81,19 @@ with sync_playwright() as p:
     # 오인식 취소: 같은 수를 다시 넣지 않아야 한다
     play(LINE[-1][0],LINE[-1][1]); pg.click('#undo'); zz(4.5); check('취소한 수 재인식 안 함',hist().endswith(LINE[-2][1]),hist())
     check('애매하면 사진 확인 호출',len(vis)>=1,pg.inner_text('#msg'))
+    # 오인식 감지: 화면 판에만 다른 수를 넣는다
+    pg.evaluate('f=>S.fen=f',LINE[1][0]); zz(5)
+    while pg.inner_text('#moves')!='1. e4 e5': pg.click('#undo'); zz(.2)
+    zz(3); pg.click('[data-sq=g1]'); pg.click('[data-sq=h3]'); zz(4); check('판 어긋남 감지','달라' in pg.inner_text('#msg') and 'h3' in pg.inner_text('#msg'),pg.inner_text('#msg'))
+    # 말하기 버튼
+    zz(2); pg.click('#talk'); zz(1.5); check('버튼 누르면 마이크 열림',aud()>5 and '듣는 중' in pg.inner_text('#talk')); pg.click('#talk'); zz(.3)
+    k=aud(); zz(.8); check('다시 누르면 닫힘',aud()==k and any(g.get('realtimeInput',{}).get('audioStreamEnd') for g in got))
     # 도구
     socks[-1].send(json.dumps({'toolCall':{'functionCalls':[{'id':'1','name':'get_position','args':{}},{'id':'2','name':'record_move','args':{'from':'a1','to':'a8'}}]}})); zz(2)
     tr=[g['toolResponse'] for g in got if 'toolResponse' in g]
-    check('도구 응답',tr and tr[0]['functionResponses'][0]['response'].get('engine_best') and 'error' in tr[0]['functionResponses'][1]['response'],json.dumps(tr[0]['functionResponses'][0]['response'],ensure_ascii=False)[:300] if tr else '')
+    check('도구 응답',tr and tr[0]['functionResponses'][0]['response'].get('recommended_now') and 'error' in tr[0]['functionResponses'][1]['response'],json.dumps(tr[0]['functionResponses'][0]['response'],ensure_ascii=False)[:300] if tr else '')
+    r0=tr[0]['functionResponses'][0]['response']
+    check('추천 수는 모두 합법수',all(m['move'] in r0['legal_moves'] for m in r0['recommended_now']))
     # 재연결
     socks[-1].send(json.dumps({'goAway':{'timeLeft':'5s'}})); zz(1.5)
     s=[g['setup'] for g in got if 'setup' in g]; check('이어받기 재연결',len(s)==2 and s[1]['sessionResumption'].get('handle')=='H1' and '연결됨' in pg.inner_text('#sLive'),pg.inner_text('#sLive'))
@@ -89,6 +101,14 @@ with sync_playwright() as p:
     pg.reload(); check('키 기억',pg.input_value('#key')=='test' and pg.is_visible('#saved') and not pg.is_visible('#keyBox')); pg.screenshot(path='/tmp/key.png')
     pg.click('#forget'); pg.reload(); check('키 지우기',pg.input_value('#key')=='' and pg.is_visible('#keyBox')); pg.fill('#key','test')
     pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
+    # 부르면 답하기: 주변 대화에는 소리도 자막도 내지 않는다
+    pg.reload(); pg.select_option('#mic','call'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
+    for q in [(1,1),(0,0),(0,1),(1,0)]: corner(*q)
+    pg.evaluate('f=>S.fen=f','rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR'); zz(.5); pg.click('#go'); zz(1)
+    def talk(heard,said):
+        for m in ({'inputTranscription':{'text':heard}},{'outputTranscription':{'text':said}},{'turnComplete':True}): socks[-1].send(json.dumps({'serverContent':m}))
+        zz(.4); return pg.inner_text('#said')
+    check('주변 대화 무시','저녁' not in talk('오늘 저녁 뭐 먹지','저녁은 파스타')); check('부르면 대답','나이트' in talk('코치 나 뭐 해','나이트를 보세요'))
     pg.set_viewport_size({'width':915,'height':412}); zz(.5); pg.screenshot(path='/tmp/'+PART+'_s4.png')
     b.close()
 print('ALL PASS' if ok else 'SOME FAILED'); sys.exit(not ok)

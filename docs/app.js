@@ -1,5 +1,5 @@
 import { Chess } from './vendor/chess.js';
-import { SIZE, warp, cellDiff, normalize, sortCorners, rotate, isConvex, guessRotation, matchMove, homography } from './vision.js';
+import { SIZE, warp, cellDiff, normalize, sortCorners, rotate, isConvex, guessRotation, matchMove, homography, learn, mismatches } from './vision.js';
 import { Engine } from './engine.js';
 import { Live, askVision } from './live.js';
 
@@ -7,7 +7,7 @@ const $ = id => document.getElementById(id), v = $('v'), ov = $('ov');
 const VISION_MODEL = 'gemini-3.8-flash';
 const NAME = { p: '폰', n: '나이트', b: '비숍', r: '룩', q: '퀸', k: '킹' }, SIDE = { w: '백', b: '흑' };
 const GLYPH = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
-const cfg = {}, FIELDS = ['key', 'side_', 'hint', 'chat', 'model'];
+const cfg = {}, FIELDS = ['key', 'side_', 'hint', 'chat', 'mic', 'model'];
 const store = { get: k => { try { return localStorage.getItem('coach.' + k); } catch { return null; } }, set: (k, x) => { try { localStorage.setItem('coach.' + k, x); } catch {} } };
 for (const f of FIELDS) { const s = store.get(f); if (s) $(f).value = s; }
 function keyView() {
@@ -43,12 +43,14 @@ $('setup').onsubmit = async e => {
     v.srcObject = stream; await v.play();
     engine = new Engine(); tag('sEng', '엔진 준비', 'ok');
     if (cfg.key) {
-      live = new Live({ key: cfg.key, model: cfg.model, system: persona(), tools: TOOLS, on: {
-        status: (t, c) => tag('sLive', t, c), heard: () => {}, said, turn: () => { fresh = true; }, tool } });
+      live = new Live({ key: cfg.key, model: cfg.model, system: persona(), tools: TOOLS, micMode: cfg.mic, on: {
+        status: (t, c) => tag('sLive', t, c), said, turn: endTurn, tool, stale: i => i.fen !== game.fen() || !playing,
+        listening: on => { $('talk').textContent = on ? '듣는 중 (누르면 끝)' : '말하기'; $('talk').className = on ? 'main' : ''; } } });
+      $('talk').textContent = cfg.mic === 'ptt' ? '말하기' : '마이크 끄기';
       await live.start(stream);
-    } else tag('sLive', '음성 없음 (키 없음)', 'wait');
+    } else $('talk').hidden = true, tag('sLive', '음성 없음 (키 없음)', 'wait');
     $('setup').hidden = true; $('play').hidden = false;
-    lock(); calibrate(); setInterval(look, 250); setInterval(sendFrame, 1000);
+    lock(); calibrate(); setInterval(look, 250);
   } catch (err) {
     stream?.getTracks().forEach(t => t.stop()); live?.stop(); live = null;
     $('err').textContent = err.name === 'NotAllowedError' ? '카메라나 마이크 권한이 거절됐어요. 브라우저 사이트 설정에서 허용해 주세요.' : err.message;
@@ -89,7 +91,7 @@ $('turn').onclick = () => { if (corners.length === 4) { corners = rotate(corners
 $('go').onclick = () => {
   playing = true; $('calib').hidden = true; $('game').hidden = false; $('game').style.display = 'grid';
   // 진행 중인 판을 다시 맞춘 것이면 지금 화면을 현재 국면으로 본다.
-  refs = []; refs[ply()] = view(); banned.clear(); steady = 0; prev = null;
+  refs = []; refs[ply()] = view(); know = ply() ? null : learn(refs[0], corners, game); warned = ''; banned.clear(); steady = 0; prev = null;
   msg(SIDE[game.turn()] + ' 차례예요.'); draw(); render(); think();
 };
 $('recal').onclick = calibrate;
@@ -116,6 +118,7 @@ function frame() {
 }
 const view = () => warp(frame(), corners);
 const ply = () => game.history().length;
+let know = null, warned = '';
 let prev = null, steady = 0, asking = false, asked = null;
 function look() {
   if (!playing || !v.videoWidth) return;
@@ -127,6 +130,7 @@ function look() {
     tag('sEye', '판 보는 중', 'ok'); banned.delete(n); asked = null;
     // 햇빛 변화만 천천히 따라간다. 작은 변화가 남아 있으면 기준을 바꾸지 않는다.
     if (top < .05) refs[n] = now;
+    if (know && steady % 8 === 0) doubtBoard(now);
     return;
   }
   if (n && refs[n - 1] && Math.max(...normalize(cellDiff(refs[n - 1], now))) < .2) { undo(false); msg('한 수 물렀어요. ' + SIDE[game.turn()] + ' 차례예요.'); return; }
@@ -137,6 +141,13 @@ function look() {
   if (steady < 12) return;
   if (asked && Math.max(...normalize(cellDiff(asked, now))) < .3) return;
   asked = now; doubt(now, r.candidates);
+}
+// 두 칸 이상 어긋나 보이면 수를 잘못 읽었을 수 있으니 알려 준다.
+function doubtBoard(now) {
+  const bad = mismatches(know, now, corners, game), key = bad.join();
+  if (bad.length < 2 || bad.length > 12) { if (warned) { warned = ''; msg(SIDE[game.turn()] + ' 차례예요.'); } return; }
+  if (key === warned) return;
+  warned = key; msg(`실제 판과 달라 보여요 (${bad.slice(0, 4).join(', ')}). 아래 판이 틀렸으면 한 수 취소를 누르고 고쳐 주세요.`);
 }
 function jpeg(w) {
   const c = document.createElement('canvas'); c.width = c.height = SIZE; const x = c.getContext('2d'), im = x.createImageData(SIZE, SIZE);
@@ -155,11 +166,6 @@ async function doubt(now, candidates) {
     if (m) commit(m, now); else msg(help);
   } catch (e) { console.warn(e); if (game.fen() === fen) msg(help); }
   finally { asking = false; }
-}
-function sendFrame() {
-  if (!live?.ready || !v.videoWidth || document.hidden) return;
-  const c = document.createElement('canvas'), k = 768 / v.videoWidth; c.width = 768; c.height = v.videoHeight * k;
-  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); live.frame(c.toDataURL('image/jpeg', .7).split(',')[1]);
 }
 
 // ---------- 게임 ----------
@@ -180,8 +186,22 @@ const think = (fen = game.fen()) => {
   if (!analyses.has(fen)) { const p = engine.analyse(fen); p.catch(() => { analyses.delete(fen); tag('sEng', '엔진 오류', 'bad'); }); analyses.set(fen, p); }
   return analyses.get(fen);
 };
-const line = (fen, pv, n = 4) => { const g = new Chess(fen), o = []; for (const u of pv.slice(0, n)) { try { o.push(g.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }).san); } catch { break; } } return o.join(' '); };
 const helped = c => cfg.side_ === 'both' || cfg.side_ === c;
+
+// 수는 항상 말 이름과 출발, 도착 칸으로 적는다. 다음 수들까지 주면 코치가 아직 둘 수 없는 수를 권한다.
+const say = m => m.flags.includes('k') ? '킹 쪽 캐슬링' : m.flags.includes('q') ? '퀸 쪽 캐슬링'
+  : `${NAME[m.piece]} ${m.from}→${m.to}` + (m.captured ? ` (${NAME[m.captured]} 잡기)` : '');
+const first = (fen, l) => { const u = l.pv[0]; return new Chess(fen).move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); };
+const told = new Set(), hints = new Map(), recent = [];
+function advice(fen, l, level) {
+  const m = first(fen, l);
+  if (cfg.hint === 'move' || level >= 3) return `지금 바로 둘 수 있는 추천 수: ${say(m)}. 이 수만 말해도 된다.`;
+  if (level === 2) return `힌트 2단계: ${m.from}에 있는 ${NAME[m.piece]}을 움직이는 것이 좋다고만 말하고 도착 칸은 말하지 않는다.`;
+  return `힌트 1단계: 어떤 말이나 칸인지 밝히지 말고 ${m.captured ? '잡을 수 있는 말이 있는지' : m.san.includes('+') ? '체크할 방법이 있는지' : m.flags.includes('k') || m.flags.includes('q') ? '킹이 안전한지' : '아직 일을 하지 않는 말이 있는지'} 살펴보게 한다.`;
+}
+function tell(body) {
+  live?.notify({ fen: game.fen(), text: `[앱 알림] ${body} 여기 적힌 사실만 써서 한두 문장으로 한 번만 말해. 도구는 부르지 마.${recent.length ? ' 최근에 이미 한 말이니 되풀이하지 마: ' + recent.map(t => `"${t}"`).join(' ') : ''}` });
+}
 
 async function review(before, m) {
   const fen = game.fen();
@@ -195,13 +215,14 @@ async function review(before, m) {
     else {
       const loss = was[0] && now[0] ? was[0].score + now[0].score : 0;
       if (now[0]?.mate > 0 && now[0].mate <= 3 && helped(other)) why = `${SIDE[other]}에게 ${now[0].mate}수 안에 체크메이트 기회가 있음`;
-      else if (loss >= 150 && helped(m.color)) why = `${mover}의 방금 수가 큰 실수. 상대의 응수 ${line(fen, now[0].pv, 3)} 를 조심해야 함. 더 나은 수는 ${line(before, was[0].pv, 1)} 였음`;
+      else if (loss >= 150 && helped(m.color)) why = `${mover}의 방금 수가 큰 실수. 상대가 다음에 ${say(first(fen, now[0]))} 로 응수할 수 있음`;
       else if (loss >= 150 && helped(other)) why = `${mover}이 실수해서 ${SIDE[other]}에게 기회가 생김`;
       else if (game.isCheck() && helped(other)) why = `${SIDE[other]}이 체크를 당함`;
     }
     if (cfg.chat === 'ask' || (!why && cfg.chat === 'key')) return;
-    const best = now[0] && helped(other) ? ` 엔진 추천: ${line(fen, now[0].pv)}.` : '';
-    live?.notify(`[앱 알림] 방금 ${mover} ${NAME[m.piece]} ${m.from}→${m.to} (${m.san}). ${over ? '' : `이제 ${SIDE[other]} 차례.`} ${why ?? '특별한 일 없음'}.${best} 한두 문장으로 말해 줘.`);
+    if (told.has(fen)) return;
+    told.add(fen);
+    tell(`방금 ${mover} ${say(m)}. ${over ? '' : `이제 ${SIDE[other]} 차례.`} ${why ?? '특별한 일 없음'}.${now[0] && helped(other) ? ' ' + advice(fen, now[0], 1) : ''}`);
   } catch (e) { console.warn(e); }
 }
 function render() {
@@ -225,38 +246,51 @@ function tap(sq) {
   selected = null; if (m) commit(m.san); else { render(); msg('둘 수 없는 수예요.'); }
 }
 $('undo').onclick = () => { if (undo()) msg('취소했어요. 실제로 둔 수를 아래 판에서 눌러 주세요.'); };
-$('new').onclick = () => { game = new Chess(); analyses.clear(); selected = null; calibrate(); msg('말을 시작 배치로 놓고 판의 네 모서리를 눌러 주세요.'); };
-$('mute').onclick = e => { if (live) { live.muted = !live.muted; e.target.textContent = live.muted ? '마이크 켜기' : '마이크 끄기'; } };
+$('new').onclick = () => { game = new Chess(); for (const c of [analyses, told, hints]) c.clear(); recent.length = 0; selected = null; calibrate(); msg('말을 시작 배치로 놓고 판의 네 모서리를 눌러 주세요.'); };
+$('talk').onclick = () => {
+  if (!live) return;
+  if (cfg.mic === 'ptt') return live.listen(!live.listening);
+  live.muted = !live.muted; $('talk').textContent = live.muted ? '마이크 켜기' : '마이크 끄기';
+};
 $('ask').onclick = async () => {
   try {
     if (game.isGameOver()) return msg('끝난 게임이에요.');
     const fen = game.fen(), a = await think(fen); if (game.fen() !== fen) return;
-    if (!live) return msg('엔진 추천: ' + line(fen, a[0].pv, 1));
-    live.notify(`[앱 알림] ${SIDE[game.turn()]}이 힌트를 요청함. 엔진 추천: ${line(fen, a[0].pv)}. 훈수 방식에 맞게 한두 문장으로 말해 줘.`);
+    const m = first(fen, a[0]);
+    if (!live) return msg('엔진 추천: ' + say(m));
+    const n = (hints.get(fen) ?? 0) + 1; hints.set(fen, n);
+    tell(`${SIDE[game.turn()]}이 힌트를 요청함 (이 국면에서 ${n}번째). ${advice(fen, a[0], n)}`);
   } catch (e) { msg('엔진이 답하지 않아요. 페이지를 새로 고쳐 주세요.'); }
 };
 
 // ---------- 코치 ----------
 let fresh = true;
+function endTurn() {
+  if (!fresh) { recent.push($('said').textContent.trim().slice(0, 120)); if (recent.length > 3) recent.shift(); }
+  fresh = true;
+}
 function said(t) { const s = $('said'); if (fresh) { s.textContent = ''; fresh = false; } s.textContent += t; }
 function persona() {
   return `너는 체스판 옆에 앉은 다정하고 유쾌한 체스 코치다. 항상 한국어로, 짧고 쉬운 말로, 한두 문장만 말한다.
 돕는 쪽: ${{ w: '백', b: '흑', both: '양쪽 모두 공평하게' }[cfg.side_]}. 상대에게 돕는 쪽의 계획을 알려 주지 않는다.
-훈수 방식: ${cfg.hint === 'hint' ? '힌트만 준다. 추천 수의 도착 칸이나 기보를 말하지 말고 어디를 살펴볼지 질문하듯 알려 준다. 사용자가 답을 알려 달라고 분명히 말하면 그때만 수를 말한다.' : '좋은 수를 말하고 이유를 한 가지 설명한다.'}
+훈수 방식: ${cfg.hint === 'hint' ? '힌트만 준다. 어디를 살펴볼지 질문하듯 알려 준다. 사용자가 답을 알려 달라고 분명히 말하면 그때만 수를 말한다.' : '좋은 수를 말하고 이유를 한 가지 설명한다.'}
 중요한 규칙:
-- 카메라 영상으로 말의 위치를 판단하지 않는다. 위치, 차례, 좋은 수를 말하기 전에 반드시 get_position을 부르고 그 결과만 믿는다. 엔진 결과에 없는 전술을 지어내지 않는다.
-- "[앱 알림]"으로 시작하는 글은 앱이 보낸 정보다. 읽어 주지 말고 그 내용으로 자연스럽게 말한다.
-- 사람들끼리 나누는 대화에는 끼어들지 않는다. "코치"라고 부르거나 체스에 대해 물을 때만 답한다.
+- 너는 판을 직접 보지 못한다. 앱이 판을 읽어 알려 준다. "[앱 알림]"에 적힌 사실이나 방금 부른 get_position 결과에 있는 것만 말한다.
+- 수를 권할 때는 get_position의 recommended_now나 알림의 추천 수만 권한다. 다른 수를 스스로 생각해 내지 않는다. 사용자가 어떤 수를 물으면 legal_moves에 있는지 먼저 확인하고, 없으면 지금은 둘 수 없다고 말한다.
+- "[앱 알림]"은 읽어 주지 말고 그 내용으로 자연스럽게 말한다.
+- 같은 말을 되풀이하지 않는다. 할 말을 한 번 하고 멈춘다. 도구를 부르기 전에는 아무 말도 하지 않는다.
+- 너에게 한 말이 아니거나 잘 들리지 않으면 아무 대답도 하지 않는다. 사람들끼리 나누는 대화, TV 소리에는 반응하지 않는다.
 - 사용자가 판이 잘못 읽혔다고 하면 undo_move나 record_move로 고친다. 확실하지 않으면 먼저 묻는다.
 - 기보 기호 대신 "나이트를 f3으로"처럼 말한다.`;
 }
 const TOOLS = [
-  { name: 'get_position', description: '현재 체스 국면, 차례, 최근 수, 엔진이 계산한 좋은 수와 평가를 가져온다.' },
+  { name: 'get_position', description: '현재 체스 국면, 차례, 최근 수, 지금 둘 수 있는 모든 수, 추천 수와 평가를 가져온다.' },
   { name: 'record_move', description: '카메라가 놓친 수를 사용자가 말해 주었을 때 기록한다.', parameters: { type: 'OBJECT', properties: { from: { type: 'STRING', description: '출발 칸, 예: g1' }, to: { type: 'STRING', description: '도착 칸, 예: f3' } }, required: ['from', 'to'] } },
   { name: 'undo_move', description: '잘못 기록된 마지막 수를 취소한다.' },
 ];
 async function tool(name, a) {
   if (!playing) return { error: '아직 판을 맞추는 중이다. 게임이 시작되지 않았다.' };
+  if (name !== 'get_position' && !live.allowed()) return { error: '코치를 부르지 않은 대화다. 무시한다.' };
   if (name === 'record_move') {
     const m = game.moves({ verbose: true }).find(x => x.from === a.from && x.to === a.to && (!x.promotion || x.promotion === 'q'));
     if (!m) return { error: '지금 둘 수 없는 수다.' };
@@ -266,8 +300,8 @@ async function tool(name, a) {
   if (name !== 'get_position') return { error: 'unknown tool' };
   const fen = game.fen(), pieces = { 백: [], 흑: [] };
   for (const p of game.board().flat()) if (p) pieces[SIDE[p.color]].push(NAME[p.type] + ' ' + p.square);
-  const base = { fen, turn: SIDE[game.turn()], pieces, recent_moves: game.history().slice(-6), in_check: game.isCheck() };
+  const base = { fen, turn: SIDE[game.turn()], pieces, recent_moves: game.history({ verbose: true }).slice(-6).map(m => SIDE[m.color] + ' ' + say(m)), in_check: game.isCheck() };
   if (game.isGameOver()) return { ...base, game_over: game.isCheckmate() ? '체크메이트' : '무승부' };
-  const best = (await think(fen)).map(l => ({ line: line(fen, l.pv), eval_for_side_to_move: l.mate === null ? l.score / 100 + '폰' : l.mate + '수 메이트' }));
-  return { ...base, engine_best: best };
+  const best = (await think(fen)).map(l => ({ move: say(first(fen, l)), eval_for_side_to_move: l.mate === null ? l.score / 100 + '폰' : l.mate + '수 메이트' }));
+  return { ...base, recommended_now: best, legal_moves: game.moves({ verbose: true }).filter(m => !m.promotion || m.promotion === 'q').map(say) };
 }
