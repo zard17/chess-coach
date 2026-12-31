@@ -8,12 +8,12 @@ srv=http.server.ThreadingHTTPServer(('127.0.0.1',0),functools.partial(H,director
 URL=f'http://localhost:{srv.server_port}/'
 CAM=r'''
 const cv=document.createElement('canvas');cv.width=1280;cv.height=720;const x=cv.getContext('2d');
-window.S={fen:'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR',hand:false,light:0};
+window.S={fen:location.hash==='#empty'?'8/8/8/8/8/8/8/8':'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR',hand:false,light:0,dx:0,dy:0};
 const Q=[[400,110],[880,110],[1120,660],[160,660]];// a8 h8 h1 a1
 function hom(u,v){const[p0,p1,p2,p3]=Q,dx1=p1[0]-p2[0],dx2=p3[0]-p2[0],sx=p0[0]-p1[0]+p2[0]-p3[0],dy1=p1[1]-p2[1],dy2=p3[1]-p2[1],sy=p0[1]-p1[1]+p2[1]-p3[1],n=dx1*dy2-dx2*dy1,g=(sx*dy2-dx2*sy)/n,h=(dx1*sy-sx*dy1)/n,w=g*u+h*v+1;
 return[((p1[0]-p0[0]+g*p1[0])*u+(p3[0]-p0[0]+h*p3[0])*v+p0[0])/w,((p1[1]-p0[1]+g*p1[1])*u+(p3[1]-p0[1]+h*p3[1])*v+p0[1])/w]}
 window.project=hom;
-function paint(){x.fillStyle='#6b5a48';x.fillRect(0,0,1280,720);
+function paint(){x.setTransform(1,0,0,1,0,0);x.fillStyle='#6b5a48';x.fillRect(0,0,1280,720);x.setTransform(1,0,0,1,S.dx,S.dy);
 for(let r=0;r<8;r++)for(let c=0;c<8;c++){x.beginPath();[[c,r],[c+1,r],[c+1,r+1],[c,r+1]].forEach(([a,b],i)=>{const p=hom(a/8,b/8);i?x.lineTo(...p):x.moveTo(...p)});x.fillStyle=(r+c)%2?'#7a4e2c':'#d9bd8c';x.fill()}
 const T={p:.75,n:1,b:1.15,r:.9,q:1.35,k:1.5};
 S.fen.split('/').forEach((row,r)=>{let c=0;for(const ch of row){if(+ch){c+=+ch;continue}
@@ -88,18 +88,26 @@ with sync_playwright() as p:
     pg.screenshot(path='/tmp/'+PART+'_s1.png')
     def corner(u,v):
         q=pg.evaluate('([u,v])=>project(u,v)',[u,v]); r=pg.locator('#ov').bounding_box(); pg.mouse.click(r['x']+q[0]/1280*r['width'],r['y']+q[1]/720*r['height'])
-    for q in [(1,1),(0,0),(0,1),(1,0)]: corner(*q)
-    check('방향 자동 추정','맞는지' in pg.inner_text('#msg'),pg.inner_text('#msg')); pg.screenshot(path='/tmp/'+PART+'_s2.png')
-    pg.click('#go'); zz(1.5)
+    if PART=='moves':
+        try: pg.wait_for_selector('#go',state='hidden',timeout=15000); auto=True
+        except Exception: auto=False
+        check('판을 스스로 찾아 시작',auto,pg.inner_text('#msg'))
+    else:
+        pg.click('#reset')
+        for q in [(1.03,1.02),(-.03,.01),(.02,.96),(.97,-.03)]: corner(*q)
+        check('대충 찍어도 방향 추정','맞는지' in pg.inner_text('#msg'),pg.inner_text('#msg')); pg.screenshot(path='/tmp/'+PART+'_s2.png'); pg.click('#go')
+    zz(1.5)
     def hist(): return pg.inner_text('#moves')
-    def play(fen,want,hand=True,t=6):
+    def play(fen,want,hand=True,t=9):
         if hand: pg.evaluate('S.hand=true'); zz(.5)
         pg.evaluate('f=>{S.fen=f;S.hand=false}',fen)
         end=time.time()+t
         while time.time()<end and not hist().endswith(want): zz(.1)
         check('수 인식 '+want,hist().endswith(want),hist())
     LINE=chess_lines.LINE if PART=='moves' else chess_lines.LINE[:4]
-    for fen,want in LINE: play(fen,want)
+    for k,(fen,want) in enumerate(LINE):
+        if k in (2,9,15): pg.evaluate('d=>{S.dx=d[0];S.dy=d[1]}',{2:[14,-9],9:[-22,12],15:[25,20]}[k]); zz(.3)  # 폰이 밀림
+        play(fen,want)
     pg.evaluate('S.light=.12'); zz(2.5); check('조명 변화 무시',hist().endswith(LINE[-1][1]))
     pg.evaluate('S.light=0'); zz(2)
     pg.screenshot(path='/tmp/'+PART+'_s3.png')
@@ -144,8 +152,7 @@ with sync_playwright() as p:
     pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
     # 부르면 답하기: 주변 대화에는 소리도 자막도 내지 않는다
     pg.reload(); pg.select_option('#mic','call'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
-    for q in [(1,1),(0,0),(0,1),(1,0)]: corner(*q)
-    pg.evaluate('f=>S.fen=f','rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR'); zz(.5); pg.click('#go'); zz(1)
+    pg.evaluate('f=>S.fen=f','rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR'); pg.wait_for_selector('#go',state='hidden',timeout=15000); zz(1.5)
     def talk(heard,said):
         for m in ({'inputTranscription':{'text':heard}},{'outputTranscription':{'text':said}},{'turnComplete':True}): socks[-1].send(json.dumps({'serverContent':m}))
         zz(.4); return pg.inner_text('#said')

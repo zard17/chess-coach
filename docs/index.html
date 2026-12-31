@@ -2,9 +2,9 @@
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>체스 코치</title>
-<meta name="version" content="2026-12-31g">
+<meta name="version" content="2026-12-31h">
 <!-- 배포할 때마다 버전을 app.js의 VERSION, 위 meta, 아래 주소에서 함께 바꾼다. 브라우저가 옛 파일과 새 파일을 섞어 쓰지 않게 한다. -->
-<script type="importmap">{"imports":{"./vision.js":"./vision.js?v=2026-12-31g","./engine.js":"./engine.js?v=2026-12-31g","./live.js":"./live.js?v=2026-12-31g","./log.js":"./log.js?v=2026-12-31g"}}</script>
+<script type="importmap">{"imports":{"./vision.js":"./vision.js?v=2026-12-31h","./engine.js":"./engine.js?v=2026-12-31h","./live.js":"./live.js?v=2026-12-31h","./log.js":"./log.js?v=2026-12-31h"}}</script>
 <script>
 // 로그 서버 (Firebase Firestore). 주소 끝에 #log=코드 를 붙여 연 폰에서만 켜진다. 코드는 이 저장소에 적지 않는다.
 window.coachLog = {
@@ -92,7 +92,7 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
   <div id="side">
     <div id="status"><span id="sLive"></span><span id="sEng"></span><span id="sEye"></span></div>
     <div id="msg" role="status"></div>
-    <div class="row" id="calib"><button id="reset">다시 찍기</button><button id="turn">방향 돌리기</button><button id="go" class="main" disabled>시작</button></div>
+    <div class="row" id="calib"><button id="again">다시 찾기</button><button id="reset">모서리 찍기</button><button id="turn">방향 돌리기</button><button id="go" class="main" disabled>시작</button></div>
     <div id="game" hidden style="display:grid;gap:10px">
       <div id="said"><span class="dim">코치의 말이 여기에 나옵니다.</span></div>
       <div id="grade" role="status" hidden></div>
@@ -101,4 +101,4 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
     </div>
   </div>
 </main>
-<script type="module" src="app.js?v=2026-12-31g"></script></body></html>
+<script type="module" src="app.js?v=2026-12-31h"></script></body></html>

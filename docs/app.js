@@ -1,10 +1,10 @@
 import { Chess } from './vendor/chess.js';
-import { SIZE, warp, cellDiff, normalize, sortCorners, rotate, isConvex, guessRotation, matchMove, homography, learn, mismatches } from './vision.js';
+import { SIZE, warp, cellDiff, normalize, sortCorners, rotate, isConvex, guessRotation, matchMove, homography, learn, mismatches, detect, snap, align, pieceRows } from './vision.js';
 import { Engine } from './engine.js';
 import { Live, askVision } from './live.js';
 import { log, hide, send, clear } from './log.js';
 
-const VERSION = '2026-12-31g';
+const VERSION = '2026-12-31h';
 // 화면과 코드의 버전이 다르면(브라우저 캐시) 새 화면을 한 번 다시 받는다.
 if (document.querySelector('meta[name=version]')?.content !== VERSION && !location.search.includes('fresh=')) {
   location.replace(location.pathname + '?fresh=' + VERSION); throw new Error('새 버전을 받는 중');
@@ -81,13 +81,40 @@ async function lock() { try { await navigator.wakeLock?.request('screen'); } cat
 document.addEventListener('visibilitychange', () => { if (!document.hidden && stream) lock(); });
 
 // ---------- 판 맞추기 ----------
+let hunt = 0, resume = null;
+// 판을 스스로 찾아 시작한다. 두 번 이어서 같은 자리에서 찾아야 믿는다.
 function calibrate() {
-  playing = false; corners = []; $('calib').hidden = false; $('game').style.display = 'none'; $('go').disabled = true;
-  msg('카메라 화면에서 체스판의 네 모서리를 눌러 주세요 (0/4). 다 누르면 시작 버튼이 켜져요.'); draw();
+  resume = playing && ply() ? refs[ply()] : resume; playing = false; corners = [];
+  $('calib').hidden = false; $('game').style.display = 'none'; $('go').disabled = true;
+  msg('체스판을 찾고 있어요. 판 전체가 화면에 들어오게 비춰 주세요.'); tag('sEye', ''); draw(); search(++hunt, null, 0);
+}
+function search(id, last, tries) {
+  if (id !== hunt || playing) return;
+  let found = null;
+  if (v.videoWidth && !document.hidden) {
+    const img = frame(), f = detect(img);
+    if (f) {
+      let ready = false, c;
+      if (resume && ply()) {
+        const all = [0, 1, 2, 3].map(n => { const q = rotate(f.corners, n), d = normalize(cellDiff(resume, warp(img, q))); return { q, n: d.filter(x => x > .4).length }; }).sort((x, y) => x.n - y.n);
+        c = all[0].q; ready = all[0].n <= 4;
+      } else { const g = guessRotation(img, f.corners); c = rotate(f.corners, g.turns); ready = g.sure && pieceRows(img, c) > .6; }
+      const cell = Math.hypot(c[2].x - c[3].x, c[2].y - c[3].y) / 8, same = last && c.every((p, i) => Math.hypot(p.x - last[i].x, p.y - last[i].y) < cell * .3);
+      found = c; corners = c; $('go').disabled = false; draw();
+      if (same && ready) { log('found', { corners: c, score: f.score, tries }); return $('go').onclick(); }
+      msg(ready ? '판을 찾았어요. 곧 시작합니다.' : ply() ? '판을 찾았어요. 백과 흑 표시가 맞으면 시작을 누르세요.' : '판을 찾았어요. 말을 시작 배치로 놓으면 저절로 시작합니다.');
+    } else if (tries === 6) { log('not-found', { video: [v.videoWidth, v.videoHeight] }); msg('판을 아직 못 찾았어요. 조금 더 위에서 비추거나, 모서리 찍기를 눌러 직접 알려 주세요.'); }
+  }
+  setTimeout(search, 350, id, found, tries + 1);
+}
+function manual() {
+  hunt++; corners = []; $('go').disabled = true; draw();
+  msg('카메라 화면에서 체스판의 네 모서리를 눌러 주세요 (0/4). 조금 빗나가도 알아서 맞춰요.');
 }
 const toVideo = e => { const r = ov.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * v.videoWidth, y: (e.clientY - r.top) / r.height * v.videoHeight }; };
 ov.onpointerdown = e => {
   if (playing) return;
+  hunt++;
   const p = toVideo(e), near = v.videoWidth * .05;
   drag = corners.findIndex(c => Math.hypot(c.x - p.x, c.y - p.y) < near);
   if (drag < 0 && corners.length < 4) { corners.push(p); if (corners.length === 4) orient(); else msg(`네 모서리를 눌러 주세요 (${corners.length}/4).`); }
@@ -98,7 +125,9 @@ ov.onpointermove = e => { if (drag >= 0) { corners[drag] = toVideo(e); draw(); }
 ov.onpointerup = ov.onpointercancel = () => { if (drag >= 0) { drag = -1; check(); } };
 function orient() {
   corners = sortCorners(corners); if (!check()) return;
-  const g = guessRotation(frame(), corners); corners = rotate(corners, g.turns);
+  const img = frame(), best = [0, 1].flatMap(n => snap(img, rotate(corners, n), true).slice(0, 1)).sort((x, y) => y.score - x.score)[0];
+  if (best?.score > .5) corners = best.corners;
+  const g = guessRotation(img, corners); corners = rotate(corners, g.turns);
   msg(g.sure ? '백과 흑 표시가 맞는지 보고 시작을 누르세요.' : '방향을 확신하지 못했어요. 백과 흑 표시를 확인하고, 다르면 방향을 돌려 주세요.');
 }
 function check() {
@@ -106,17 +135,18 @@ function check() {
   if (corners.length === 4 && !ok) msg('네 점이 판 모양이 아니에요. 점을 끌어 옮기거나 다시 찍어 주세요.');
   return ok;
 }
-$('reset').onclick = calibrate;
-$('turn').onclick = () => { if (corners.length === 4) { corners = rotate(corners, 1); draw(); } };
+$('reset').onclick = manual; $('again').onclick = calibrate;
+$('turn').onclick = () => { hunt++; if (corners.length === 4) { corners = rotate(corners, 2); draw(); msg('백과 흑 표시가 맞으면 시작을 누르세요.'); } };
 $('go').onclick = () => {
-  playing = true; $('calib').hidden = true; $('game').hidden = false; $('game').style.display = 'grid';
+  hunt++; playing = true; resume = null; lost = shaky = 0; $('calib').hidden = true; $('game').hidden = false; $('game').style.display = 'grid';
   // 진행 중인 판을 다시 맞춘 것이면 지금 화면을 현재 국면으로 본다.
-  refs = []; refs[ply()] = view(); know = ply() ? null : learn(refs[0], corners, game); warned = ''; banned.clear(); steady = 0; prev = null;
+  refs = []; refs[ply()] = view(); if (!ply()) told.clear(); if (!ply()) know = learn(refs[0], corners, game); warned = ''; banned.clear(); steady = 0; prev = null;
   log('board', { corners, video: [v.videoWidth, v.videoHeight], fen: game.fen(), frame: photo() });
   talkView(); showGrade('');
   msg(SIDE[game.turn()] + ' 차례예요.'); draw(); render(); think();
   // 첫인사로 소리가 나는지 바로 알 수 있게 한다.
-  if (!ply()) tell('카메라로 판을 잘 보고 있고 게임이 시작됨. 시작 인사를 한 문장으로 짧게 해 줘.', () => ply() <= 2);
+  if (ply()) return;
+  tell('카메라로 판을 잘 보고 있고 게임이 시작됨. 시작 인사를 한 문장으로 짧게 해 줘.', () => ply() <= 2);
 };
 $('recal').onclick = calibrate;
 
@@ -143,15 +173,25 @@ function frame() {
 const view = () => warp(frame(), corners);
 const ply = () => game.history().length;
 let know = null, warned = '';
-let prev = null, steady = 0, asking = false, asked = null;
+let prev = null, steady = 0, asking = false, asked = null, lost = 0, shaky = 0, aligned = 0, eyeWas = '';
+function eye(t, c, data) { tag('sEye', t, c); if (t !== eyeWas) { eyeWas = t; log('eye', { text: t, ...data }); } }
 function look() {
   if (!playing || !v.videoWidth) return;
-  const now = view(), moving = prev && Math.max(...cellDiff(prev, now)) > 6; prev = now;
-  steady = moving ? 0 : steady + 1;
-  if (steady < 4) return tag('sEye', '움직임 기다리는 중', 'wait');
-  const n = ply(), d = normalize(cellDiff(refs[n], now)), top = Math.max(...d);
+  let now = view(); const shake = prev ? Math.max(...cellDiff(prev, now)) : 0, moving = shake > 8; prev = now;
+  steady = moving ? 0 : steady + 1; shaky = moving ? shaky + 1 : steady >= 4 ? 0 : shaky;
+  if (shaky === 40) msg('화면이 계속 움직여요. 폰을 세워 두면 수를 읽을 수 있어요.');
+  if (steady < 4) return eye('움직임 기다리는 중', 'wait', { shake: +shake.toFixed(1) });
+  const n = ply(); let d = normalize(cellDiff(refs[n], now)), top = Math.max(...d);
+  // 두 칸보다 많이 바뀌어 보이면 폰이 밀렸을 수 있으니 판 위치부터 다시 맞춘다.
+  if (top >= .3 && d.filter(x => x > .15).length > 2 && Date.now() - aligned > 700) {
+    const far = lost >= 4 && lost % 4 === 0, a = align(frame(), corners, refs[n], far); aligned = Date.now();
+    if (a.moved) {
+      log('align', { far, from: corners, to: a.corners, before: d.filter(x => x > .4).length, after: a.d.filter(x => x > .4).length });
+      corners = a.corners; now = prev = a.view; d = a.d; top = Math.max(...d); draw();
+    }
+  }
   if (top < .3) {
-    tag('sEye', '판 보는 중', 'ok'); banned.delete(n); asked = null;
+    lost = 0; eye('판 보는 중', 'ok'); banned.delete(n); asked = null;
     // 햇빛 변화만 천천히 따라간다. 작은 변화가 남아 있으면 기준을 바꾸지 않는다.
     if (top < .05) refs[n] = now;
     if (know && steady % 8 === 0) doubtBoard(now);
@@ -159,9 +199,12 @@ function look() {
   }
   if (n && refs[n - 1] && Math.max(...normalize(cellDiff(refs[n - 1], now))) < .2) { undo(false); msg('한 수 물렀어요. ' + SIDE[game.turn()] + ' 차례예요.'); return; }
   const r = matchMove(game, d, banned.get(n));
-  if (r.kind === 'move') { log('read', { fen: game.fen(), moves: r.moves, score: r.s, d: d2(d), before: small(refs[n]), after: small(now) }); for (const m of r.moves) commit(m, now, 'camera'); return; }
-  if (r.kind === 'blocked') return tag('sEye', '판이 가려졌어요', 'wait');
-  tag('sEye', '수 확인 중', 'wait');
+  if (r.kind === 'move') { lost = 0; log('read', { fen: game.fen(), moves: r.moves, score: r.s, d: d2(d), before: small(refs[n]), after: small(now) }); for (const m of r.moves) commit(m, now, 'camera'); return; }
+  if (r.kind === 'blocked') {
+    if (++lost === 24) msg('판이 가려졌거나 폰이 많이 움직였어요. 판 다시 맞추기를 눌러 주세요.');
+    return eye('판이 가려졌거나 폰이 움직였어요', 'wait', { changed: d.filter(x => x > .4).length, d: d2(d).join(' ') });
+  }
+  eye('수 확인 중', 'wait');
   if (steady < 12) return;
   if (asked && Math.max(...normalize(cellDiff(asked, now))) < .3) return;
   asked = now; log('unsure', { fen: game.fen(), candidates: r.candidates, d: d2(d), before: small(refs[n]), after: small(now) }); doubt(now, r.candidates);
@@ -349,8 +392,8 @@ function tap(sq) {
   selected = null; if (m) commit(m.san); else { render(); msg('둘 수 없는 수예요.'); }
 }
 $('undo').onclick = () => { if (undo() && !solo()) msg('취소했어요. 실제로 둔 수를 아래 판에서 눌러 주세요.'); };
-$('new').onclick = () => { game = new Chess(); for (const c of [analyses, told, hints]) c.clear(); recent.length = 0; if (solo()) return startSolo(); selected = null; calibrate(); msg('말을 시작 배치로 놓고 판의 네 모서리를 눌러 주세요.'); };
-$('flag').onclick = () => { log('FLAG', { fen: game.fen(), said: $('said').textContent, shown: $('msg').textContent, frame: solo() ? undefined : photo() }); msg('표시했어요. 게임이 끝나면 로그를 보내 주세요.'); };
+$('new').onclick = () => { game = new Chess(); for (const c of [analyses, told, hints]) c.clear(); recent.length = 0; if (solo()) return startSolo(); selected = null; resume = null; playing = false; know = null; calibrate(); msg('말을 시작 배치로 놓아 주세요. 판을 찾으면 저절로 시작합니다.'); };
+$('flag').onclick = () => { log('FLAG', { fen: game.fen(), said: $('said').textContent, shown: $('msg').textContent, frame: solo() ? undefined : photo() }); msg(window.coachLog.code() ? '표시했어요. 사진과 함께 보냈습니다.' : '표시했어요. 게임이 끝나면 로그를 보내 주세요.'); };
 for (const id of ['send', 'send0']) $(id).onclick = async () => { const t = await send(); (id === 'send' ? msg : x => { $('err').textContent = x; })(t); };
 $('wipe').onclick = async () => { await clear(); $('err').textContent = '로그를 지웠어요.'; };
 $('talk').onclick = () => {
@@ -385,6 +428,7 @@ ${solo() ? '지금은 사용자가 화면에서 혼자 연습 중이다. 사용�
 - 너는 판을 직접 보지 못한다. 앱이 판을 읽어 알려 준다. "[앱 알림]"에 적힌 사실이나 방금 부른 get_position 결과에 있는 것만 말한다.
 - 수를 권할 때는 get_position의 recommended_now나 알림의 추천 수만 권한다. 다른 수를 스스로 생각해 내지 않는다. 사용자가 어떤 수를 물으면 legal_moves에 있는지 먼저 확인하고, 없으면 지금은 둘 수 없다고 말한다.
 - "[앱 알림]"은 읽어 주지 말고 그 내용으로 자연스럽게 말한다.
+- 사용자가 말을 옮겼다고 하는데 get_position에 새 수가 없으면, 앱이 아직 못 읽은 것이다. camera_status를 쉬운 말로 알려 주고 어떤 말을 어디로 옮겼는지 물어 record_move로 적는다. 두지 않았다고 의심하지 않는다.
 - 같은 말을 되풀이하지 않는다. 할 말을 한 번 하고 멈춘다. 도구를 부르기 전에는 아무 말도 하지 않는다.
 - 너에게 한 말이 아니거나 잘 들리지 않으면 아무 대답도 하지 않는다. 사람들끼리 나누는 대화, TV 소리에는 반응하지 않는다.
 - 사용자가 판이 잘못 읽혔다고 하면 undo_move나 record_move로 고친다. 확실하지 않으면 먼저 묻는다.
@@ -408,7 +452,7 @@ async function tool(name, a) {
   if (name !== 'get_position') return { error: 'unknown tool' };
   const fen = game.fen(), pieces = { 백: [], 흑: [] };
   for (const p of game.board().flat()) if (p) pieces[SIDE[p.color]].push(NAME[p.type] + ' ' + p.square);
-  const base = { fen, turn: SIDE[game.turn()], pieces, recent_moves: game.history({ verbose: true }).slice(-6).map(m => SIDE[m.color] + ' ' + say(m)), in_check: game.isCheck() };
+  const base = { fen, turn: SIDE[game.turn()], pieces, recent_moves: game.history({ verbose: true }).slice(-6).map(m => SIDE[m.color] + ' ' + say(m)), in_check: game.isCheck(), camera_status: solo() ? undefined : $('sEye').textContent };
   if (game.isGameOver()) return { ...base, game_over: game.isCheckmate() ? '체크메이트' : '무승부' };
   const best = (await think(fen)).map(l => ({ move: say(first(fen, l)), eval_for_side_to_move: l.mate === null ? l.score / 100 + '폰' : l.mate + '수 메이트' }));
   return { ...base, recommended_now: best, legal_moves: game.moves({ verbose: true }).filter(m => !m.promotion || m.promotion === 'q').map(say) };
