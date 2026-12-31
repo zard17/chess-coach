@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>체스 코치</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='88' font-size='90'>♞</text></svg>">
+<style>
+:root{--bg:#1d3b2f;--panel:#264c3d;--ink:#f6f0df;--dim:#b9c9ba;--light:#ecd9b4;--dark:#a8693d;--hot:#ffcf4a;--bad:#ff9b85;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Noto Sans KR",sans-serif;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+h1{font-size:34px;line-height:1.1;margin:0 0 8px}
+a{color:var(--hot)}
+button,select,input{font:inherit;color:inherit;min-height:46px;border-radius:10px;border:0;background:var(--panel);padding:8px 14px}
+input,select{width:100%;border:1px solid #5d8472}
+button{cursor:pointer}button.main{background:var(--hot);color:#2a2000;font-weight:700}
+button:disabled{opacity:.45}:focus-visible{outline:3px solid var(--hot);outline-offset:2px}
+#setup{max-width:520px;margin:0 auto;padding:28px 18px 40px;display:grid;gap:16px}
+#setup label{display:grid;gap:6px;font-weight:600}
+small,.dim{color:var(--dim);font-size:14px;font-weight:400}
+#play{display:grid;gap:10px;padding:10px;max-width:1200px;margin:auto}
+#cam{position:relative;background:#000;border-radius:12px;overflow:hidden;touch-action:none}
+#cam video{display:block;width:100%}#cam canvas{position:absolute;inset:0;width:100%;height:100%}
+#side{display:grid;gap:10px;align-content:start}
+#status{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px}
+#status .ok{color:#a5e6b0}#status .bad{color:var(--bad)}#status .wait{color:var(--hot)}
+#msg{font-size:18px;font-weight:600;min-height:27px}
+#said{background:var(--panel);border-radius:12px;padding:12px 14px;min-height:74px}
+#board{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));container-type:inline-size;width:100%;max-width:420px;margin:auto;border-radius:8px;overflow:hidden}
+#board button{all:unset;aspect-ratio:1;display:grid;place-items:center;font:9cqw/1 "Noto Sans Symbols 2","Segoe UI Symbol",sans-serif;cursor:pointer;background:var(--light)}
+#board .d{background:var(--dark)}#board .last{box-shadow:inset 0 0 0 4px #ffcf4acc}#board .sel{box-shadow:inset 0 0 0 5px #2563eb}
+#board .w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 0 3px #000}#board .b{color:#111}
+#board button:focus-visible{outline:3px solid #2563eb;outline-offset:-3px}
+.row{display:flex;flex-wrap:wrap;gap:8px}.row button{flex:1 1 auto}
+#moves{font-size:14px;color:var(--dim);overflow-wrap:anywhere}
+@media(orientation:landscape) and (min-width:700px){#play{grid-template-columns:3fr 2fr}#board{max-width:min(100%,62vh)}}
+</style></head><body>
+<form id="setup">
+  <div><h1>체스 코치</h1><p class="dim" style="margin:0">폰을 거치대에 세워 체스판을 비추면, 둔 수를 따라가면서 말로 훈수를 둡니다. 시작 배치에서 켜 주세요.</p></div>
+  <label>Gemini API 키<input id="key" type="password" autocomplete="off" placeholder="AI Studio에서 만든 키">
+    <small><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio에서 키 만들기</a>. 키는 이 폰 브라우저에만 저장되고 Google로만 보냅니다. 비워 두면 음성 없이 수 인식만 시험합니다.</small></label>
+  <label>도와줄 쪽<select id="side_"><option value="w">백</option><option value="b">흑</option><option value="both">둘 다</option></select></label>
+  <label>훈수 방식<select id="hint"><option value="hint">힌트만 (답은 말하지 않기)</option><option value="move">좋은 수까지 알려주기</option></select></label>
+  <label>먼저 말 걸기<select id="chat"><option value="key">중요한 순간에만</option><option value="all">매 수마다</option><option value="ask">물어볼 때만</option></select></label>
+  <label>모델<select id="model"><option value="gemini-4-live">Gemini 4 Live (무료 등급 가능)</option><option value="gemini-live-1">Gemini Live 1 (유료 키 전용)</option></select>
+    <small>무료 등급에서는 보낸 음성과 영상이 Google 제품 개선에 쓰이고 사람이 검토할 수 있습니다.</small></label>
+  <button class="main">카메라 켜기</button><p id="err" role="alert" style="color:var(--bad);margin:0"></p>
+</form>
+<main id="play" hidden>
+  <div><div id="cam"><video id="v" playsinline muted></video><canvas id="ov"></canvas></div></div>
+  <div id="side">
+    <div id="status"><span id="sLive"></span><span id="sEng"></span><span id="sEye"></span></div>
+    <div id="msg" role="status"></div>
+    <div class="row" id="calib"><button id="reset">다시 찍기</button><button id="turn">방향 돌리기</button><button id="go" class="main" disabled>시작</button></div>
+    <div id="game" hidden style="display:grid;gap:10px">
+      <div id="said"><span class="dim">코치의 말이 여기에 나옵니다.</span></div>
+      <div id="board"></div><div id="moves"></div>
+      <div class="row"><button id="undo">한 수 취소</button><button id="ask" class="main">힌트 줘</button><button id="mute">마이크 끄기</button><button id="recal">판 다시 맞추기</button><button id="new">새 게임</button></div>
+    </div>
+  </div>
+</main>
+<script type="module" src="app.js"></script></body></html>

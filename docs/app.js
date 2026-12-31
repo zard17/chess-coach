@@ -1,0 +1,260 @@
+import { Chess } from './vendor/chess.js';
+import { SIZE, warp, cellDiff, normalize, sortCorners, rotate, isConvex, guessRotation, matchMove, homography } from './vision.js';
+import { Engine } from './engine.js';
+import { Live, askVision } from './live.js';
+
+const $ = id => document.getElementById(id), v = $('v'), ov = $('ov');
+const VISION_MODEL = 'gemini-3.8-flash';
+const NAME = { p: '폰', n: '나이트', b: '비숍', r: '룩', q: '퀸', k: '킹' }, SIDE = { w: '백', b: '흑' };
+const GLYPH = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
+const cfg = {}, FIELDS = ['key', 'side_', 'hint', 'chat', 'model'];
+const store = { get: k => { try { return localStorage.getItem('coach.' + k); } catch { return null; } }, set: (k, x) => { try { localStorage.setItem('coach.' + k, x); } catch {} } };
+for (const f of FIELDS) { const s = store.get(f); if (s) $(f).value = s; }
+
+let stream, engine, live, corners = [], drag = -1, playing = false;
+let game = new Chess(), refs = [], banned = new Map(), analyses = new Map(), selected = null;
+const grab = document.createElement('canvas'), gctx = grab.getContext('2d', { willReadFrequently: true });
+const msg = t => { $('msg').textContent = t; };
+const tag = (id, t, c) => { $(id).textContent = t; $(id).className = c || ''; };
+
+$('setup').onsubmit = async e => {
+  e.preventDefault(); $('err').textContent = '';
+  for (const f of FIELDS) { cfg[f] = $(f).value.trim(); store.set(f, cfg[f]); }
+  const btn = e.submitter; if (btn) btn.disabled = true;
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('카메라는 https 주소나 localhost에서만 열립니다.');
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: cfg.key ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false,
+    });
+    v.srcObject = stream; await v.play();
+    engine = new Engine(); tag('sEng', '엔진 준비', 'ok');
+    if (cfg.key) {
+      live = new Live({ key: cfg.key, model: cfg.model, system: persona(), tools: TOOLS, on: {
+        status: (t, c) => tag('sLive', t, c), heard: () => {}, said, turn: () => { fresh = true; }, tool } });
+      await live.start(stream);
+    } else tag('sLive', '음성 없음 (키 없음)', 'wait');
+    $('setup').hidden = true; $('play').hidden = false;
+    lock(); calibrate(); setInterval(look, 250); setInterval(sendFrame, 1000);
+  } catch (err) {
+    stream?.getTracks().forEach(t => t.stop()); live?.stop(); live = null;
+    $('err').textContent = err.name === 'NotAllowedError' ? '카메라나 마이크 권한이 거절됐어요. 브라우저 사이트 설정에서 허용해 주세요.' : err.message;
+  }
+  if (btn) btn.disabled = false;
+};
+async function lock() { try { await navigator.wakeLock?.request('screen'); } catch {} }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && stream) lock(); });
+
+// ---------- 판 맞추기 ----------
+function calibrate() {
+  playing = false; corners = []; $('calib').hidden = false; $('game').style.display = 'none'; $('go').disabled = true;
+  msg('화면에서 체스판의 네 모서리를 차례로 눌러 주세요.'); draw();
+}
+const toVideo = e => { const r = ov.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * v.videoWidth, y: (e.clientY - r.top) / r.height * v.videoHeight }; };
+ov.onpointerdown = e => {
+  if (playing) return;
+  const p = toVideo(e), near = v.videoWidth * .05;
+  drag = corners.findIndex(c => Math.hypot(c.x - p.x, c.y - p.y) < near);
+  if (drag < 0 && corners.length < 4) { corners.push(p); if (corners.length === 4) orient(); }
+  if (drag >= 0) ov.setPointerCapture(e.pointerId);
+  draw();
+};
+ov.onpointermove = e => { if (drag >= 0) { corners[drag] = toVideo(e); draw(); } };
+ov.onpointerup = ov.onpointercancel = () => { if (drag >= 0) { drag = -1; check(); } };
+function orient() {
+  corners = sortCorners(corners); if (!check()) return;
+  const g = guessRotation(frame(), corners); corners = rotate(corners, g.turns);
+  msg(g.sure ? '백과 흑 표시가 맞는지 보고 시작을 누르세요.' : '방향을 확신하지 못했어요. 백과 흑 표시를 확인하고, 다르면 방향을 돌려 주세요.');
+}
+function check() {
+  const ok = corners.length === 4 && isConvex(corners); $('go').disabled = !ok;
+  if (corners.length === 4 && !ok) msg('네 점이 판 모양이 아니에요. 점을 끌어 옮기거나 다시 찍어 주세요.');
+  return ok;
+}
+$('reset').onclick = calibrate;
+$('turn').onclick = () => { if (corners.length === 4) { corners = rotate(corners, 1); draw(); } };
+$('go').onclick = () => {
+  playing = true; $('calib').hidden = true; $('game').hidden = false; $('game').style.display = 'grid';
+  // 진행 중인 판을 다시 맞춘 것이면 지금 화면을 현재 국면으로 본다.
+  refs = []; refs[ply()] = view(); banned.clear(); steady = 0; prev = null;
+  msg(SIDE[game.turn()] + ' 차례예요.'); draw(); render(); think();
+};
+$('recal').onclick = calibrate;
+
+function draw() {
+  ov.width = v.videoWidth || 1280; ov.height = v.videoHeight || 720;
+  const c = ov.getContext('2d'), s = ov.width / 100;
+  if (corners.length === 4) {
+    const H = homography(corners); c.strokeStyle = playing ? '#ffcf4a66' : '#ffcf4a'; c.lineWidth = s / 4; c.beginPath();
+    for (let i = 0; i <= 8; i++) for (const [a, b] of [[H(i / 8, 0), H(i / 8, 1)], [H(0, i / 8), H(1, i / 8)]]) { c.moveTo(a.x, a.y); c.lineTo(b.x, b.y); }
+    c.stroke();
+    if (!playing) {
+      c.font = `bold ${s * 5}px sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineWidth = s; c.strokeStyle = '#000';
+      for (const [t, y] of [['흑', .1], ['백', .9]]) { const p = H(.5, y); c.strokeText(t, p.x, p.y); c.fillStyle = '#fff'; c.fillText(t, p.x, p.y); }
+    }
+  }
+  if (!playing) for (const p of corners) { c.beginPath(); c.arc(p.x, p.y, s * 1.6, 0, 7); c.fillStyle = '#ffcf4acc'; c.fill(); }
+}
+
+// ---------- 보기 ----------
+function frame() {
+  grab.width = v.videoWidth; grab.height = v.videoHeight; gctx.drawImage(v, 0, 0);
+  return gctx.getImageData(0, 0, grab.width, grab.height);
+}
+const view = () => warp(frame(), corners);
+const ply = () => game.history().length;
+let prev = null, steady = 0, asking = false, asked = null;
+function look() {
+  if (!playing || !v.videoWidth) return;
+  const now = view(), moving = prev && Math.max(...cellDiff(prev, now)) > 6; prev = now;
+  steady = moving ? 0 : steady + 1;
+  if (steady < 4) return tag('sEye', '움직임 기다리는 중', 'wait');
+  const n = ply(), d = normalize(cellDiff(refs[n], now)), top = Math.max(...d);
+  if (top < .3) {
+    tag('sEye', '판 보는 중', 'ok'); banned.delete(n); asked = null;
+    // 햇빛 변화만 천천히 따라간다. 작은 변화가 남아 있으면 기준을 바꾸지 않는다.
+    if (top < .05) refs[n] = now;
+    return;
+  }
+  if (n && refs[n - 1] && Math.max(...normalize(cellDiff(refs[n - 1], now))) < .2) { undo(false); msg('한 수 물렀어요. ' + SIDE[game.turn()] + ' 차례예요.'); return; }
+  const r = matchMove(game, d, banned.get(n));
+  if (r.kind === 'move') { for (const m of r.moves) commit(m, now); return; }
+  if (r.kind === 'blocked') return tag('sEye', '판이 가려졌어요', 'wait');
+  tag('sEye', '수 확인 중', 'wait');
+  if (steady < 12) return;
+  if (asked && Math.max(...normalize(cellDiff(asked, now))) < .3) return;
+  asked = now; doubt(now, r.candidates);
+}
+function jpeg(w) {
+  const c = document.createElement('canvas'); c.width = c.height = SIZE; const x = c.getContext('2d'), im = x.createImageData(SIZE, SIZE);
+  for (let i = 0, j = 0; i < w.length; i += 3, j += 4) { im.data[j] = w[i]; im.data[j + 1] = w[i + 1]; im.data[j + 2] = w[i + 2]; im.data[j + 3] = 255; }
+  x.putImageData(im, 0, 0);
+  const o = document.createElement('canvas'); o.width = o.height = 768; o.getContext('2d').drawImage(c, 0, 0, 768, 768);
+  return o.toDataURL('image/jpeg', .85).split(',')[1];
+}
+async function doubt(now, candidates) {
+  const help = '어떤 수인지 못 읽었어요. 아래 판에서 옮긴 말과 도착 칸을 눌러 주세요.';
+  if (!cfg.key || asking || !candidates.length) return msg(help);
+  asking = true; const fen = game.fen(), n = ply(); msg('사진으로 다시 확인하고 있어요.');
+  try {
+    const m = await askVision({ key: cfg.key, model: VISION_MODEL, before: jpeg(refs[n]), after: jpeg(now), fen, turn: game.turn() === 'w' ? 'White' : 'Black', candidates });
+    if (game.fen() !== fen || !playing) return;
+    if (m) commit(m, now); else msg(help);
+  } catch (e) { console.warn(e); if (game.fen() === fen) msg(help); }
+  finally { asking = false; }
+}
+function sendFrame() {
+  if (!live?.ready || !v.videoWidth || document.hidden) return;
+  const c = document.createElement('canvas'), k = 768 / v.videoWidth; c.width = 768; c.height = v.videoHeight * k;
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); live.frame(c.toDataURL('image/jpeg', .7).split(',')[1]);
+}
+
+// ---------- 게임 ----------
+function commit(san, img) {
+  const before = game.fen(), m = game.move(san);
+  refs[ply()] = img ?? view(); refs.length = ply() + 1; asked = null; selected = null;
+  msg(`${SIDE[m.color]} ${NAME[m.piece]} ${m.from}→${m.to}${m.promotion ? ' (퀸 승진)' : ''}`);
+  render(); review(before, m); return m;
+}
+function undo(misread = true) {
+  const m = game.undo(); if (!m) return null;
+  const n = ply();
+  // 잘못 읽은 수라면 같은 화면에서 다시 고르지 않게 막아 둔다.
+  if (misread) banned.set(n, (banned.get(n) ?? new Set()).add(m.san));
+  refs.length = n + 1; asked = null; selected = null; render(); think(); return m;
+}
+const think = (fen = game.fen()) => {
+  if (!analyses.has(fen)) { const p = engine.analyse(fen); p.catch(() => { analyses.delete(fen); tag('sEng', '엔진 오류', 'bad'); }); analyses.set(fen, p); }
+  return analyses.get(fen);
+};
+const line = (fen, pv, n = 4) => { const g = new Chess(fen), o = []; for (const u of pv.slice(0, n)) { try { o.push(g.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }).san); } catch { break; } } return o.join(' '); };
+const helped = c => cfg.side_ === 'both' || cfg.side_ === c;
+
+async function review(before, m) {
+  const fen = game.fen();
+  try {
+    const over = game.isGameOver();
+    const [was, now] = await Promise.all([think(before), over ? [] : think(fen)]);
+    if (game.fen() !== fen) return;
+    const mover = SIDE[m.color], other = m.color === 'w' ? 'b' : 'w';
+    let why = null;
+    if (over) why = game.isCheckmate() ? `체크메이트. ${mover} 승리` : '무승부로 끝남';
+    else {
+      const loss = was[0] && now[0] ? was[0].score + now[0].score : 0;
+      if (now[0]?.mate > 0 && now[0].mate <= 3 && helped(other)) why = `${SIDE[other]}에게 ${now[0].mate}수 안에 체크메이트 기회가 있음`;
+      else if (loss >= 150 && helped(m.color)) why = `${mover}의 방금 수가 큰 실수. 상대의 응수 ${line(fen, now[0].pv, 3)} 를 조심해야 함. 더 나은 수는 ${line(before, was[0].pv, 1)} 였음`;
+      else if (loss >= 150 && helped(other)) why = `${mover}이 실수해서 ${SIDE[other]}에게 기회가 생김`;
+      else if (game.isCheck() && helped(other)) why = `${SIDE[other]}이 체크를 당함`;
+    }
+    if (cfg.chat === 'ask' || (!why && cfg.chat === 'key')) return;
+    const best = now[0] && helped(other) ? ` 엔진 추천: ${line(fen, now[0].pv)}.` : '';
+    live?.notify(`[앱 알림] 방금 ${mover} ${NAME[m.piece]} ${m.from}→${m.to} (${m.san}). ${over ? '' : `이제 ${SIDE[other]} 차례.`} ${why ?? '특별한 일 없음'}.${best} 한두 문장으로 말해 줘.`);
+  } catch (e) { console.warn(e); }
+}
+function render() {
+  const last = game.history({ verbose: true }).at(-1), b = $('board'); b.textContent = '';
+  const flip = cfg.side_ === 'b', rows = game.board().flat(); if (flip) rows.reverse();
+  rows.forEach((p, i) => {
+    const k = flip ? 63 - i : i, sq = 'abcdefgh'[k % 8] + (8 - (k >> 3)), el = document.createElement('button');
+    el.type = 'button'; el.dataset.sq = sq; el.textContent = p ? GLYPH[p.type] + '\uFE0E' : '';
+    el.ariaLabel = sq + (p ? ` ${SIDE[p.color]} ${NAME[p.type]}` : '');
+    el.className = [((k >> 3) + k % 8) % 2 ? 'd' : '', p?.color, last && (sq === last.from || sq === last.to) ? 'last' : '', sq === selected ? 'sel' : ''].join(' ');
+    el.onclick = () => tap(sq); b.append(el);
+  });
+  $('moves').textContent = game.history().map((s, i) => (i % 2 ? '' : i / 2 + 1 + '. ') + s).join(' ');
+  $('undo').disabled = !ply();
+}
+function tap(sq) {
+  const p = game.get(sq);
+  if (p?.color === game.turn()) { selected = selected === sq ? null : sq; return render(); }
+  if (!selected) return;
+  const m = game.moves({ verbose: true, square: selected }).find(x => x.to === sq && (!x.promotion || x.promotion === 'q'));
+  selected = null; if (m) commit(m.san); else { render(); msg('둘 수 없는 수예요.'); }
+}
+$('undo').onclick = () => { if (undo()) msg('취소했어요. 실제로 둔 수를 아래 판에서 눌러 주세요.'); };
+$('new').onclick = () => { game = new Chess(); analyses.clear(); selected = null; calibrate(); msg('말을 시작 배치로 놓고 판의 네 모서리를 눌러 주세요.'); };
+$('mute').onclick = e => { if (live) { live.muted = !live.muted; e.target.textContent = live.muted ? '마이크 켜기' : '마이크 끄기'; } };
+$('ask').onclick = async () => {
+  try {
+    if (game.isGameOver()) return msg('끝난 게임이에요.');
+    const fen = game.fen(), a = await think(fen); if (game.fen() !== fen) return;
+    if (!live) return msg('엔진 추천: ' + line(fen, a[0].pv, 1));
+    live.notify(`[앱 알림] ${SIDE[game.turn()]}이 힌트를 요청함. 엔진 추천: ${line(fen, a[0].pv)}. 훈수 방식에 맞게 한두 문장으로 말해 줘.`);
+  } catch (e) { msg('엔진이 답하지 않아요. 페이지를 새로 고쳐 주세요.'); }
+};
+
+// ---------- 코치 ----------
+let fresh = true;
+function said(t) { const s = $('said'); if (fresh) { s.textContent = ''; fresh = false; } s.textContent += t; }
+function persona() {
+  return `너는 체스판 옆에 앉은 다정하고 유쾌한 체스 코치다. 항상 한국어로, 짧고 쉬운 말로, 한두 문장만 말한다.
+돕는 쪽: ${{ w: '백', b: '흑', both: '양쪽 모두 공평하게' }[cfg.side_]}. 상대에게 돕는 쪽의 계획을 알려 주지 않는다.
+훈수 방식: ${cfg.hint === 'hint' ? '힌트만 준다. 추천 수의 도착 칸이나 기보를 말하지 말고 어디를 살펴볼지 질문하듯 알려 준다. 사용자가 답을 알려 달라고 분명히 말하면 그때만 수를 말한다.' : '좋은 수를 말하고 이유를 한 가지 설명한다.'}
+중요한 규칙:
+- 카메라 영상으로 말의 위치를 판단하지 않는다. 위치, 차례, 좋은 수를 말하기 전에 반드시 get_position을 부르고 그 결과만 믿는다. 엔진 결과에 없는 전술을 지어내지 않는다.
+- "[앱 알림]"으로 시작하는 글은 앱이 보낸 정보다. 읽어 주지 말고 그 내용으로 자연스럽게 말한다.
+- 사람들끼리 나누는 대화에는 끼어들지 않는다. "코치"라고 부르거나 체스에 대해 물을 때만 답한다.
+- 사용자가 판이 잘못 읽혔다고 하면 undo_move나 record_move로 고친다. 확실하지 않으면 먼저 묻는다.
+- 기보 기호 대신 "나이트를 f3으로"처럼 말한다.`;
+}
+const TOOLS = [
+  { name: 'get_position', description: '현재 체스 국면, 차례, 최근 수, 엔진이 계산한 좋은 수와 평가를 가져온다.' },
+  { name: 'record_move', description: '카메라가 놓친 수를 사용자가 말해 주었을 때 기록한다.', parameters: { type: 'OBJECT', properties: { from: { type: 'STRING', description: '출발 칸, 예: g1' }, to: { type: 'STRING', description: '도착 칸, 예: f3' } }, required: ['from', 'to'] } },
+  { name: 'undo_move', description: '잘못 기록된 마지막 수를 취소한다.' },
+];
+async function tool(name, a) {
+  if (!playing) return { error: '아직 판을 맞추는 중이다. 게임이 시작되지 않았다.' };
+  if (name === 'record_move') {
+    const m = game.moves({ verbose: true }).find(x => x.from === a.from && x.to === a.to && (!x.promotion || x.promotion === 'q'));
+    if (!m) return { error: '지금 둘 수 없는 수다.' };
+    commit(m.san); return { recorded: m.san };
+  }
+  if (name === 'undo_move') { const m = undo(); return m ? { undone: m.san } : { error: '취소할 수가 없다.' }; }
+  if (name !== 'get_position') return { error: 'unknown tool' };
+  const fen = game.fen(), pieces = { 백: [], 흑: [] };
+  for (const p of game.board().flat()) if (p) pieces[SIDE[p.color]].push(NAME[p.type] + ' ' + p.square);
+  const base = { fen, turn: SIDE[game.turn()], pieces, recent_moves: game.history().slice(-6), in_check: game.isCheck() };
+  if (game.isGameOver()) return { ...base, game_over: game.isCheckmate() ? '체크메이트' : '무승부' };
+  const best = (await think(fen)).map(l => ({ line: line(fen, l.pv), eval_for_side_to_move: l.mate === null ? l.score / 100 + '폰' : l.mate + '수 메이트' }));
+  return { ...base, engine_best: best };
+}
