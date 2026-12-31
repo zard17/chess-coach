@@ -55,6 +55,7 @@ export class Live {
     };
     ws.onclose = e => {
       if (ws !== this.ws || this.closed) return;
+      this.on.log('ws-close', { code: e.code, reason: e.reason, ready: this.ready });
       const wasReady = this.ready; this.ready = false; this.reset();
       if (wasReady) this.tries = 0;
       // 이어받기 표가 낡았으면 새 대화로 다시 붙는다.
@@ -79,7 +80,7 @@ export class Live {
   flush() {
     if (this.queued && this.on.stale(this.queued)) this.queued = null;
     if (!this.queued || this.generating || this.listening || this.playing.size || !this.ready) return;
-    if (this.send({ realtimeInput: { text: this.queued.text } })) { this.queued = null; this.approve(); this.generating = true; this.watch(); }
+    if (this.send({ realtimeInput: { text: this.queued.text } })) { this.on.log('told', { text: this.queued.text }); this.queued = null; this.approve(); this.generating = true; this.watch(); }
   }
   // 주변 대화에 만든 대답은 소리로 내지 않고 버린다.
   approve() { this.approved = true; for (const f of this.held) f(); this.held = []; }
@@ -92,19 +93,22 @@ export class Live {
     this.watch();
     if (m.setupComplete) { this.ready = true; this.on.status('코치 연결됨', 'ok'); this.flush(); }
     if (m.sessionResumptionUpdate?.resumable && m.sessionResumptionUpdate.newHandle) this.handle = m.sessionResumptionUpdate.newHandle;
-    if (m.goAway) { this.ready = false; const old = this.ws; this.connect(); old.close(); return; }
+    if (m.goAway) { this.on.log('go-away'); this.ready = false; const old = this.ws; this.connect(); old.close(); return; }
     const c = m.serverContent;
     if (c) {
       if (c.interrupted) { this.hush(); this.generating = false; }
       for (const p of c.modelTurn?.parts ?? []) if (p.inlineData) { this.generating = true; if (this.listening && !this.dropping) this.listen(false); this.emit(() => this.play(p.inlineData.data)); }
       if (c.inputTranscription?.text) { this.heard += c.inputTranscription.text; if (/코\s*치|coach/i.test(this.heard)) this.approve(); }
       if (c.outputTranscription?.text) this.emit(() => this.on.said(c.outputTranscription.text));
-      if (c.turnComplete) { this.reset(); this.on.turn(); this.flush(); }
+      if (c.interrupted) this.on.log('interrupted');
+      // 부르지 않은 주변 대화의 내용은 남기지 않고, 무시했다는 사실만 남긴다.
+      if (c.turnComplete) { this.on.log('turn', this.allowed() && !this.dropping ? { heard: this.heard } : { ignored: true }); this.reset(); this.on.turn(); this.flush(); }
     }
     if (m.toolCall) {
       const ws = this.ws;
       const functionResponses = await Promise.all(m.toolCall.functionCalls.map(async f => {
         let response; try { response = await this.on.tool(f.name, f.args ?? {}); } catch (e) { response = { error: e.message }; }
+        this.on.log('tool', { name: f.name, args: f.args, response: response.error ?? (f.name === 'get_position' ? response.recommended_now : response) });
         return { id: f.id, name: f.name, response };
       }));
       if (ws === this.ws) this.send({ toolResponse: { functionResponses } });

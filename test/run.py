@@ -49,7 +49,7 @@ with sync_playwright() as p:
         r.on_message(on)
     pg.route_web_socket(lambda u:'generativelanguage' in u,ws)
     pg.route('**/v1beta/models/**',lambda r:(vis.append(json.loads(r.request.post_data)),r.fulfill(json={'candidates':[{'content':{'parts':[{'text':'{"move":"none"}'}]}}]})))
-    pg.goto(URL); pg.fill('#key','test'); pg.select_option('#chat','all'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
+    pg.goto(URL); pg.fill('#key','SECRETKEY'); pg.select_option('#chat','all'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
     pg.screenshot(path='/tmp/'+PART+'_s1.png')
     def corner(u,v):
         q=pg.evaluate('([u,v])=>project(u,v)',[u,v]); r=pg.locator('#ov').bounding_box(); pg.mouse.click(r['x']+q[0]/1280*r['width'],r['y']+q[1]/720*r['height'])
@@ -94,12 +94,16 @@ with sync_playwright() as p:
     check('도구 응답',tr and tr[0]['functionResponses'][0]['response'].get('recommended_now') and 'error' in tr[0]['functionResponses'][1]['response'],json.dumps(tr[0]['functionResponses'][0]['response'],ensure_ascii=False)[:300] if tr else '')
     r0=tr[0]['functionResponses'][0]['response']
     check('추천 수는 모두 합법수',all(m['move'] in r0['legal_moves'] for m in r0['recommended_now']))
+    pg.click('#flag'); zz(.5)
+    with pg.expect_download() as dl: pg.click('#send')
+    dl.value.save_as('/tmp/coach-log.txt'); L=[json.loads(l) for l in open('/tmp/coach-log.txt')]; T={l['type'] for l in L}
+    check('로그 기록',{'start','board','read','move','unsure','undo','mismatch','told','coach','tool','FLAG'}<=T,T); check('로그에 키 없음',L[0]['settings']['key'] is True and 'SECRETKEY' not in open('/tmp/coach-log.txt').read())
     # 재연결
     socks[-1].send(json.dumps({'goAway':{'timeLeft':'5s'}})); zz(1.5)
     s=[g['setup'] for g in got if 'setup' in g]; check('이어받기 재연결',len(s)==2 and s[1]['sessionResumption'].get('handle')=='H1' and '연결됨' in pg.inner_text('#sLive'),pg.inner_text('#sLive'))
     check('페이지 오류 없음',not errs,errs)
-    pg.reload(); check('키 기억',pg.input_value('#key')=='test' and pg.is_visible('#saved') and not pg.is_visible('#keyBox')); pg.screenshot(path='/tmp/key.png')
-    pg.click('#forget'); pg.reload(); check('키 지우기',pg.input_value('#key')=='' and pg.is_visible('#keyBox')); pg.fill('#key','test')
+    pg.reload(); check('키 기억',pg.input_value('#key')=='SECRETKEY' and pg.is_visible('#saved') and not pg.is_visible('#keyBox')); pg.screenshot(path='/tmp/key.png')
+    pg.click('#forget'); pg.reload(); check('키 지우기',pg.input_value('#key')=='' and pg.is_visible('#keyBox')); pg.fill('#key','SECRETKEY')
     pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
     # 부르면 답하기: 주변 대화에는 소리도 자막도 내지 않는다
     pg.reload(); pg.select_option('#mic','call'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')

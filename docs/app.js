@@ -2,6 +2,9 @@ import { Chess } from './vendor/chess.js';
 import { SIZE, warp, cellDiff, normalize, sortCorners, rotate, isConvex, guessRotation, matchMove, homography, learn, mismatches } from './vision.js';
 import { Engine } from './engine.js';
 import { Live, askVision } from './live.js';
+import { log, hide, send, clear } from './log.js';
+
+const VERSION = '2026-12-31c';
 
 const $ = id => document.getElementById(id), v = $('v'), ov = $('ov');
 const VISION_MODEL = 'gemini-3.8-flash';
@@ -26,13 +29,14 @@ function remember(key) {
 let stream, engine, live, corners = [], drag = -1, playing = false;
 let game = new Chess(), refs = [], banned = new Map(), analyses = new Map(), selected = null;
 const grab = document.createElement('canvas'), gctx = grab.getContext('2d', { willReadFrequently: true });
-const msg = t => { $('msg').textContent = t; };
+const msg = t => { if ($('msg').textContent !== t) log('msg', { text: t }); $('msg').textContent = t; };
 const tag = (id, t, c) => { $(id).textContent = t; $(id).className = c || ''; };
 
 $('setup').onsubmit = async e => {
   e.preventDefault(); $('err').textContent = '';
   remember($('key').value.trim());
   for (const f of FIELDS) { cfg[f] = $(f).value.trim(); store.set(f, cfg[f]); }
+  hide(cfg.key); log('start', { version: VERSION, settings: { ...cfg, key: !!cfg.key }, agent: navigator.userAgent });
   const btn = e.submitter; if (btn) btn.disabled = true;
   try {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('카메라는 https 주소나 localhost에서만 열립니다.');
@@ -44,7 +48,7 @@ $('setup').onsubmit = async e => {
     engine = new Engine(); tag('sEng', '엔진 준비', 'ok');
     if (cfg.key) {
       live = new Live({ key: cfg.key, model: cfg.model, system: persona(), tools: TOOLS, micMode: cfg.mic, on: {
-        status: (t, c) => tag('sLive', t, c), said, turn: endTurn, tool, stale: i => i.fen !== game.fen() || !playing,
+        status: (t, c) => tag('sLive', t, c), said, log, turn: endTurn, tool, stale: i => i.fen !== game.fen() || !playing,
         listening: on => { $('talk').textContent = on ? '듣는 중 (누르면 끝)' : '말하기'; $('talk').className = on ? 'main' : ''; } } });
       $('talk').textContent = cfg.mic === 'ptt' ? '말하기' : '마이크 끄기';
       await live.start(stream);
@@ -52,6 +56,7 @@ $('setup').onsubmit = async e => {
     $('setup').hidden = true; $('play').hidden = false;
     lock(); calibrate(); setInterval(look, 250);
   } catch (err) {
+    log('error', { text: `${err.name}: ${err.message}` });
     stream?.getTracks().forEach(t => t.stop()); live?.stop(); live = null;
     $('err').textContent = err.name === 'NotAllowedError' ? '카메라나 마이크 권한이 거절됐어요. 브라우저 사이트 설정에서 허용해 주세요.' : err.message;
   }
@@ -92,6 +97,7 @@ $('go').onclick = () => {
   playing = true; $('calib').hidden = true; $('game').hidden = false; $('game').style.display = 'grid';
   // 진행 중인 판을 다시 맞춘 것이면 지금 화면을 현재 국면으로 본다.
   refs = []; refs[ply()] = view(); know = ply() ? null : learn(refs[0], corners, game); warned = ''; banned.clear(); steady = 0; prev = null;
+  log('board', { corners, video: [v.videoWidth, v.videoHeight], fen: game.fen(), frame: photo() });
   msg(SIDE[game.turn()] + ' 차례예요.'); draw(); render(); think();
 };
 $('recal').onclick = calibrate;
@@ -135,25 +141,30 @@ function look() {
   }
   if (n && refs[n - 1] && Math.max(...normalize(cellDiff(refs[n - 1], now))) < .2) { undo(false); msg('한 수 물렀어요. ' + SIDE[game.turn()] + ' 차례예요.'); return; }
   const r = matchMove(game, d, banned.get(n));
-  if (r.kind === 'move') { for (const m of r.moves) commit(m, now); return; }
+  if (r.kind === 'move') { log('read', { fen: game.fen(), moves: r.moves, score: r.s, d: d2(d), before: small(refs[n]), after: small(now) }); for (const m of r.moves) commit(m, now, 'camera'); return; }
   if (r.kind === 'blocked') return tag('sEye', '판이 가려졌어요', 'wait');
   tag('sEye', '수 확인 중', 'wait');
   if (steady < 12) return;
   if (asked && Math.max(...normalize(cellDiff(asked, now))) < .3) return;
-  asked = now; doubt(now, r.candidates);
+  asked = now; log('unsure', { fen: game.fen(), candidates: r.candidates, d: d2(d), before: small(refs[n]), after: small(now) }); doubt(now, r.candidates);
 }
 // 두 칸 이상 어긋나 보이면 수를 잘못 읽었을 수 있으니 알려 준다.
 function doubtBoard(now) {
   const bad = mismatches(know, now, corners, game), key = bad.join();
   if (bad.length < 2 || bad.length > 12) { if (warned) { warned = ''; msg(SIDE[game.turn()] + ' 차례예요.'); } return; }
   if (key === warned) return;
-  warned = key; msg(`실제 판과 달라 보여요 (${bad.slice(0, 4).join(', ')}). 아래 판이 틀렸으면 한 수 취소를 누르고 고쳐 주세요.`);
+  warned = key; log('mismatch', { bad, fen: game.fen(), after: small(now) }); msg(`실제 판과 달라 보여요 (${bad.slice(0, 4).join(', ')}). 아래 판이 틀렸으면 한 수 취소를 누르고 고쳐 주세요.`);
 }
-function jpeg(w) {
+const d2 = d => d.map(x => +x.toFixed(2)), small = w => jpeg(w, 256);
+function photo() {
+  const c = document.createElement('canvas'); c.width = 960; c.height = 960 * v.videoHeight / v.videoWidth;
+  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', .7).split(',')[1];
+}
+function jpeg(w, to = 768) {
   const c = document.createElement('canvas'); c.width = c.height = SIZE; const x = c.getContext('2d'), im = x.createImageData(SIZE, SIZE);
   for (let i = 0, j = 0; i < w.length; i += 3, j += 4) { im.data[j] = w[i]; im.data[j + 1] = w[i + 1]; im.data[j + 2] = w[i + 2]; im.data[j + 3] = 255; }
   x.putImageData(im, 0, 0);
-  const o = document.createElement('canvas'); o.width = o.height = 768; o.getContext('2d').drawImage(c, 0, 0, 768, 768);
+  const o = document.createElement('canvas'); o.width = o.height = to; o.getContext('2d').drawImage(c, 0, 0, to, to);
   return o.toDataURL('image/jpeg', .85).split(',')[1];
 }
 async function doubt(now, candidates) {
@@ -163,20 +174,21 @@ async function doubt(now, candidates) {
   try {
     const m = await askVision({ key: cfg.key, model: VISION_MODEL, before: jpeg(refs[n]), after: jpeg(now), fen, turn: game.turn() === 'w' ? 'White' : 'Black', candidates });
     if (game.fen() !== fen || !playing) return;
-    if (m) commit(m, now); else msg(help);
-  } catch (e) { console.warn(e); if (game.fen() === fen) msg(help); }
+    log('photo-answer', { move: m });
+    if (m) commit(m, now, 'photo'); else msg(help);
+  } catch (e) { log('error', { text: 'photo: ' + e.message }); if (game.fen() === fen) msg(help); }
   finally { asking = false; }
 }
 
 // ---------- 게임 ----------
-function commit(san, img) {
-  const before = game.fen(), m = game.move(san);
+function commit(san, img, by = 'hand') {
+  const before = game.fen(), m = game.move(san); log('move', { san: m.san, by, fen: game.fen() });
   refs[ply()] = img ?? view(); refs.length = ply() + 1; asked = null; selected = null;
   msg(`${SIDE[m.color]} ${NAME[m.piece]} ${m.from}→${m.to}${m.promotion ? ' (퀸 승진)' : ''}`);
   render(); review(before, m); return m;
 }
 function undo(misread = true) {
-  const m = game.undo(); if (!m) return null;
+  const m = game.undo(); if (!m) return null; log('undo', { san: m.san, by: misread ? 'hand' : 'camera' });
   const n = ply();
   // 잘못 읽은 수라면 같은 화면에서 다시 고르지 않게 막아 둔다.
   if (misread) banned.set(n, (banned.get(n) ?? new Set()).add(m.san));
@@ -223,7 +235,7 @@ async function review(before, m) {
     if (told.has(fen)) return;
     told.add(fen);
     tell(`방금 ${mover} ${say(m)}. ${over ? '' : `이제 ${SIDE[other]} 차례.`} ${why ?? '특별한 일 없음'}.${now[0] && helped(other) ? ' ' + advice(fen, now[0], 1) : ''}`);
-  } catch (e) { console.warn(e); }
+  } catch (e) { log('error', { text: 'review: ' + e.message }); }
 }
 function render() {
   const last = game.history({ verbose: true }).at(-1), b = $('board'); b.textContent = '';
@@ -247,6 +259,9 @@ function tap(sq) {
 }
 $('undo').onclick = () => { if (undo()) msg('취소했어요. 실제로 둔 수를 아래 판에서 눌러 주세요.'); };
 $('new').onclick = () => { game = new Chess(); for (const c of [analyses, told, hints]) c.clear(); recent.length = 0; selected = null; calibrate(); msg('말을 시작 배치로 놓고 판의 네 모서리를 눌러 주세요.'); };
+$('flag').onclick = () => { log('FLAG', { fen: game.fen(), said: $('said').textContent, shown: $('msg').textContent, frame: photo() }); msg('표시했어요. 게임이 끝나면 로그를 보내 주세요.'); };
+for (const id of ['send', 'send0']) $(id).onclick = async () => { const t = await send(); (id === 'send' ? msg : x => { $('err').textContent = x; })(t); };
+$('wipe').onclick = async () => { await clear(); $('err').textContent = '로그를 지웠어요.'; };
 $('talk').onclick = () => {
   if (!live) return;
   if (cfg.mic === 'ptt') return live.listen(!live.listening);
@@ -266,7 +281,7 @@ $('ask').onclick = async () => {
 // ---------- 코치 ----------
 let fresh = true;
 function endTurn() {
-  if (!fresh) { recent.push($('said').textContent.trim().slice(0, 120)); if (recent.length > 3) recent.shift(); }
+  if (!fresh) { log('coach', { text: $('said').textContent }); recent.push($('said').textContent.trim().slice(0, 120)); if (recent.length > 3) recent.shift(); }
   fresh = true;
 }
 function said(t) { const s = $('said'); if (fresh) { s.textContent = ''; fresh = false; } s.textContent += t; }

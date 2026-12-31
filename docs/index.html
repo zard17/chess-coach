@@ -47,7 +47,9 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
     <small>주변이 시끄러우면 버튼 방식이 좋습니다.</small></label>
   <label>모델<select id="model"><option value="gemini-4-live">Gemini 4 Live (무료 등급 가능)</option><option value="gemini-live-1">Gemini Live 1 (유료 키 전용)</option></select>
     <small>무료 등급에서는 보낸 음성과 사진이 Google 제품 개선에 쓰이고 사람이 검토할 수 있습니다.</small></label>
-  <button class="main">카메라 켜기</button><p id="err" role="alert" style="color:var(--bad);margin:0"></p>
+  <button class="main">카메라 켜기</button>
+  <div><div class="row"><button type="button" id="send0">로그 보내기</button><button type="button" id="wipe">로그 지우기</button></div>
+  <small>최근 5번의 기보, 판 사진, 코치와 나눈 말의 글이 이 브라우저에만 기록됩니다. 소리와 API 키는 기록하지 않고, 직접 보내기 전에는 어디로도 나가지 않습니다.</small></div><p id="err" role="alert" style="color:var(--bad);margin:0"></p>
 </form>
 <main id="play" hidden>
   <div><div id="cam"><video id="v" playsinline muted></video><canvas id="ov"></canvas></div></div>
@@ -58,7 +60,7 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
     <div id="game" hidden style="display:grid;gap:10px">
       <div id="said"><span class="dim">코치의 말이 여기에 나옵니다.</span></div>
       <div id="board"></div><div id="moves"></div>
-      <div class="row"><button id="undo">한 수 취소</button><button id="ask" class="main">힌트 줘</button><button id="talk">말하기</button><button id="recal">판 다시 맞추기</button><button id="new">새 게임</button></div>
+      <div class="row"><button id="undo">한 수 취소</button><button id="ask" class="main">힌트 줘</button><button id="talk">말하기</button><button id="recal">판 다시 맞추기</button><button id="new">새 게임</button><button id="flag">문제 표시</button><button id="send">로그 보내기</button></div>
     </div>
   </div>
 </main>
