@@ -4,13 +4,13 @@ import { Engine } from './engine.js';
 import { Live, askVision } from './live.js';
 import { log, hide, send, clear } from './log.js';
 
-const VERSION = '2026-12-31c';
+const VERSION = '2026-12-31d';
 
 const $ = id => document.getElementById(id), v = $('v'), ov = $('ov');
 const VISION_MODEL = 'gemini-3.8-flash';
 const NAME = { p: '폰', n: '나이트', b: '비숍', r: '룩', q: '퀸', k: '킹' }, SIDE = { w: '백', b: '흑' };
 const GLYPH = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
-const cfg = {}, FIELDS = ['key', 'side_', 'hint', 'chat', 'mic', 'model'];
+const cfg = {}, FIELDS = ['key', 'side_', 'hint', 'chat', 'mic', 'model', 'mode', 'level', 'grade_'];
 const store = { get: k => { try { return localStorage.getItem('coach.' + k); } catch { return null; } }, set: (k, x) => { try { localStorage.setItem('coach.' + k, x); } catch {} } };
 for (const f of FIELDS) { const s = store.get(f); if (s) $(f).value = s; }
 function keyView() {
@@ -18,6 +18,13 @@ function keyView() {
   $('tail').textContent = k ? '끝자리 ' + k.slice(-4) : '';
 }
 keyView();
+const solo = () => cfg.mode === 'solo';
+function modeView() {
+  const on = $('mode').value === 'solo';
+  document.querySelectorAll('#setup .solo').forEach(e => { e.hidden = !on; }); document.querySelectorAll('#setup .cam').forEach(e => { e.hidden = on; });
+  $('begin').textContent = on ? '연습 시작' : '카메라 켜기';
+}
+$('mode').onchange = modeView; modeView();
 $('change').onclick = () => { $('saved').hidden = true; $('keyBox').hidden = false; $('key').value = ''; $('key').focus(); };
 $('forget').onclick = () => { try { localStorage.removeItem('coach.key'); } catch {} $('key').value = ''; keyView(); };
 // Chrome 비밀번호 관리자에도 저장을 권해, 같은 Google 계정의 다른 기기에서 자동으로 채워지게 한다.
@@ -36,29 +43,31 @@ $('setup').onsubmit = async e => {
   e.preventDefault(); $('err').textContent = '';
   remember($('key').value.trim());
   for (const f of FIELDS) { cfg[f] = $(f).value.trim(); store.set(f, cfg[f]); }
+  if (solo()) cfg.side_ = 'w';
   hide(cfg.key); log('start', { version: VERSION, settings: { ...cfg, key: !!cfg.key }, agent: navigator.userAgent });
   const btn = e.submitter; if (btn) btn.disabled = true;
   try {
-    if (!navigator.mediaDevices?.getUserMedia) throw new Error('카메라는 https 주소나 localhost에서만 열립니다.');
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+    const video = solo() ? false : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } };
+    if ((video || cfg.key) && !navigator.mediaDevices?.getUserMedia) throw new Error('카메라는 https 주소나 localhost에서만 열립니다.');
+    if (video || cfg.key) stream = await navigator.mediaDevices.getUserMedia({
+      video,
       audio: cfg.key ? { echoCancellation: true, noiseSuppression: true, autoGainControl: true } : false,
     });
-    v.srcObject = stream; await v.play();
+    if (video) { v.srcObject = stream; await v.play(); }
     engine = new Engine(); tag('sEng', '엔진 준비', 'ok');
     if (cfg.key) {
       live = new Live({ key: cfg.key, model: cfg.model, system: persona(), tools: TOOLS, micMode: cfg.mic, on: {
-        status: (t, c) => tag('sLive', t, c), said, log, turn: endTurn, tool, stale: i => i.fen !== game.fen() || !playing,
+        status: (t, c) => tag('sLive', t, c), said, log, turn: endTurn, tool, stale: i => !playing || (i.valid ? !i.valid() : i.fen !== game.fen()),
         listening: on => { $('talk').textContent = on ? '듣는 중 (누르면 끝)' : '말하기'; $('talk').className = on ? 'main' : ''; } } });
       $('talk').textContent = cfg.mic === 'ptt' ? '말하기' : '마이크 끄기';
       await live.start(stream);
     } else $('talk').hidden = true, tag('sLive', '음성 없음 (키 없음)', 'wait');
     $('setup').hidden = true; $('play').hidden = false;
-    lock(); calibrate(); setInterval(look, 250);
+    lock(); if (solo()) startSolo(); else { calibrate(); setInterval(look, 250); }
   } catch (err) {
     log('error', { text: `${err.name}: ${err.message}` });
     stream?.getTracks().forEach(t => t.stop()); live?.stop(); live = null;
-    $('err').textContent = err.name === 'NotAllowedError' ? '카메라나 마이크 권한이 거절됐어요. 브라우저 사이트 설정에서 허용해 주세요.' : err.message;
+    $('err').textContent = err.name === 'NotAllowedError' ? '카메라나 마이크 권한이 거절됐어요. 브라우저 사이트 설정에서 허용해 주세요.' + (solo() ? ' API 키를 지우면 마이크 없이도 연습할 수 있어요.' : '') : err.message;
   }
   if (btn) btn.disabled = false;
 };
@@ -183,11 +192,12 @@ async function doubt(now, candidates) {
 // ---------- 게임 ----------
 function commit(san, img, by = 'hand') {
   const before = game.fen(), m = game.move(san); log('move', { san: m.san, by, fen: game.fen() });
-  refs[ply()] = img ?? view(); refs.length = ply() + 1; asked = null; selected = null;
+  if (!solo()) { refs[ply()] = img ?? view(); refs.length = ply() + 1; } asked = null; selected = null;
   msg(`${SIDE[m.color]} ${NAME[m.piece]} ${m.from}→${m.to}${m.promotion ? ' (퀸 승진)' : ''}`);
-  render(); review(before, m); return m;
+  render(); if (solo()) afterSolo(before, m); else review(before, m); return m;
 }
 function undo(misread = true) {
+  if (solo()) return undoSolo();
   const m = game.undo(); if (!m) return null; log('undo', { san: m.san, by: misread ? 'hand' : 'camera' });
   const n = ply();
   // 잘못 읽은 수라면 같은 화면에서 다시 고르지 않게 막아 둔다.
@@ -211,8 +221,8 @@ function advice(fen, l, level) {
   if (level === 2) return `힌트 2단계: ${m.from}에 있는 ${NAME[m.piece]}을 움직이는 것이 좋다고만 말하고 도착 칸은 말하지 않는다.`;
   return `힌트 1단계: 어떤 말이나 칸인지 밝히지 말고 ${m.captured ? '잡을 수 있는 말이 있는지' : m.san.includes('+') ? '체크할 방법이 있는지' : m.flags.includes('k') || m.flags.includes('q') ? '킹이 안전한지' : '아직 일을 하지 않는 말이 있는지'} 살펴보게 한다.`;
 }
-function tell(body) {
-  live?.notify({ fen: game.fen(), text: `[앱 알림] ${body} 여기 적힌 사실만 써서 한두 문장으로 한 번만 말해. 도구는 부르지 마.${recent.length ? ' 최근에 이미 한 말이니 되풀이하지 마: ' + recent.map(t => `"${t}"`).join(' ') : ''}` });
+function tell(body, valid) {
+  live?.notify({ fen: game.fen(), valid, text: `[앱 알림] ${body} 여기 적힌 사실만 써서 한두 문장으로 한 번만 말해. 도구는 부르지 마.${recent.length ? ' 최근에 이미 한 말이니 되풀이하지 마: ' + recent.map(t => `"${t}"`).join(' ') : ''}` });
 }
 
 async function review(before, m) {
@@ -237,29 +247,89 @@ async function review(before, m) {
     tell(`방금 ${mover} ${say(m)}. ${over ? '' : `이제 ${SIDE[other]} 차례.`} ${why ?? '특별한 일 없음'}.${now[0] && helped(other) ? ' ' + advice(fen, now[0], 1) : ''}`);
   } catch (e) { log('error', { text: 'review: ' + e.message }); }
 }
+// ---------- 혼자 연습 ----------
+const LEVEL = { easy: { skill: 0, depth: 2, random: .35 }, mid: { skill: 4, depth: 6, random: 0 }, hard: { skill: 20, depth: 14, random: 0 } };
+function startSolo() {
+  playing = true; $('cam').parentElement.hidden = true; $('play').classList.add('solo'); $('calib').hidden = $('recal').hidden = true;
+  $('game').hidden = false; $('game').style.display = 'grid'; gradeView(); showGrade('');
+  log('solo', { level: cfg.level }); msg('백으로 두세요. 옮길 말을 누르고 도착 칸을 누르면 됩니다.'); render(); think();
+}
+const gradeView = () => { $('gradeBtn').hidden = !solo(); $('gradeBtn').textContent = cfg.grade_ === 'on' ? '평가 끄기' : '평가 켜기'; };
+function showGrade(t, c = '') { $('grade').hidden = !t; $('grade').textContent = t; $('grade').className = c; }
+const ending = () => game.isCheckmate() ? `체크메이트! ${game.turn() === 'w' ? '흑' : '백'} 승리` : '무승부로 끝났어요.';
+
+async function afterSolo(before, m) {
+  const fen = game.fen(), n = ply(), over = game.isGameOver();
+  const valid = () => game.history()[n - 1] === m.san && ply() - n <= 1;
+  if (over) { msg(ending()); tell(`연습 게임이 끝남. ${ending()} 사용자는 백.`); if (m.color === 'b') return; }
+  if (m.color === 'b') { if (game.isCheck()) msg($('msg').textContent + '. 체크예요!'); think().catch(() => {}); return; }
+  if (cfg.grade_ === 'on') {
+    showGrade('평가하는 중');
+    try {
+      const [was, now] = await Promise.all([think(before), over ? [] : think(fen)]);
+      if (valid() && cfg.grade_ === 'on') grade(before, m, was, now, over, fen, valid);
+    } catch (e) { log('error', { text: 'grade: ' + e.message }); showGrade('이번 수는 평가하지 못했어요.'); }
+  } else showGrade('');
+  if (!over && game.fen() === fen) reply(fen);
+}
+function grade(before, m, was, now, over, fen, valid) {
+  const cap = x => Math.max(-1000, Math.min(1000, x)), best = first(before, was[0]);
+  const loss = over ? (game.isCheckmate() ? 0 : Math.max(0, cap(was[0].score))) : Math.max(0, cap(was[0].score) + cap(now[0].score));
+  const missed = was[0].mate > 0 && !game.isCheckmate() && !(now[0]?.mate < 0);
+  const same = best.san === m.san || (over && game.isCheckmate());
+  const [name, c] = same ? ['최고의 수', 'good'] : missed ? ['체크메이트 기회를 놓친 수', 'bad'] : loss <= 50 ? ['좋은 수', 'good'] : loss <= 100 ? ['괜찮은 수', ''] : loss <= 200 ? ['아쉬운 수', ''] : loss <= 350 ? ['실수', 'bad'] : ['큰 실수', 'bad'];
+  const better = !same && (missed || loss > 50) ? ` 더 나은 수: ${say(best)}` : '';
+  const risk = now[0] && loss > 100 ? ` 상대가 노릴 수 있는 수: ${say(first(fen, now[0]))}.` : '';
+  log('grade', { san: m.san, name, loss, best: best.san });
+  showGrade(`${say(m)}: ${name}.${better}`, c);
+  if (!over && !told.has(fen)) { told.add(fen); tell(`사용자(백)가 방금 둔 수: ${say(m)}. 엔진 평가: ${name}.${better}${better ? '.' : ''}${risk} 이 수를 짧게 평가해 줘.`, valid); }
+}
+async function reply(fen) {
+  msg('AI가 생각하고 있어요.');
+  try {
+    const l = LEVEL[cfg.level], all = legalMoves(), pick = Math.random() < l.random ? all[Math.floor(Math.random() * all.length)] : null;
+    let u = pick ? pick.from + pick.to + (pick.promotion ?? '') : await engine.play(fen, l);
+    if (game.fen() !== fen) return;
+    commit(game.moves({ verbose: true }).find(x => x.from + x.to + (x.promotion ?? '') === u).san, null, 'ai');
+  } catch (e) { log('error', { text: 'reply: ' + e.message }); if (game.fen() === fen) msg('AI가 수를 두지 못했어요. 한 수 취소를 누르고 다시 두어 주세요.'); }
+}
+// 내 차례로 돌아올 때까지 무른다.
+function undoSolo() {
+  let m = null; do { const x = game.undo(); if (!x) break; m = x; } while (game.turn() !== 'w');
+  if (!m) return null;
+  log('undo', { san: m.san, by: 'hand' }); selected = null; showGrade(''); msg('한 수 물렀어요. 다시 두어 보세요.'); render(); think().catch(() => {}); return m;
+}
+const legalMoves = () => game.moves({ verbose: true }).filter(m => !m.promotion || m.promotion === 'q');
+$('gradeBtn').onclick = () => {
+  cfg.grade_ = cfg.grade_ === 'on' ? 'off' : 'on'; store.set('grade_', cfg.grade_); $('grade_').value = cfg.grade_; gradeView(); if (cfg.grade_ === 'off') { showGrade(''); if (live) live.queued = null; }
+};
+$('home').onclick = () => location.reload();
+
 function render() {
   const last = game.history({ verbose: true }).at(-1), b = $('board'); b.textContent = '';
+  const goals = selected ? game.moves({ verbose: true, square: selected }).map(m => m.to) : [];
   const flip = cfg.side_ === 'b', rows = game.board().flat(); if (flip) rows.reverse();
   rows.forEach((p, i) => {
     const k = flip ? 63 - i : i, sq = 'abcdefgh'[k % 8] + (8 - (k >> 3)), el = document.createElement('button');
     el.type = 'button'; el.dataset.sq = sq; el.textContent = p ? GLYPH[p.type] + '\uFE0E' : '';
     el.ariaLabel = sq + (p ? ` ${SIDE[p.color]} ${NAME[p.type]}` : '');
-    el.className = [((k >> 3) + k % 8) % 2 ? 'd' : '', p?.color, last && (sq === last.from || sq === last.to) ? 'last' : '', sq === selected ? 'sel' : ''].join(' ');
+    el.className = [((k >> 3) + k % 8) % 2 ? 'd' : '', p?.color, last && (sq === last.from || sq === last.to) ? 'last' : '', sq === selected ? 'sel' : '', goals.includes(sq) ? 'to' : ''].join(' ');
     el.onclick = () => tap(sq); b.append(el);
   });
   $('moves').textContent = game.history().map((s, i) => (i % 2 ? '' : i / 2 + 1 + '. ') + s).join(' ');
   $('undo').disabled = !ply();
 }
 function tap(sq) {
+  if (solo() && (game.turn() !== 'w' || game.isGameOver())) return;
   const p = game.get(sq);
   if (p?.color === game.turn()) { selected = selected === sq ? null : sq; return render(); }
   if (!selected) return;
   const m = game.moves({ verbose: true, square: selected }).find(x => x.to === sq && (!x.promotion || x.promotion === 'q'));
   selected = null; if (m) commit(m.san); else { render(); msg('둘 수 없는 수예요.'); }
 }
-$('undo').onclick = () => { if (undo()) msg('취소했어요. 실제로 둔 수를 아래 판에서 눌러 주세요.'); };
-$('new').onclick = () => { game = new Chess(); for (const c of [analyses, told, hints]) c.clear(); recent.length = 0; selected = null; calibrate(); msg('말을 시작 배치로 놓고 판의 네 모서리를 눌러 주세요.'); };
-$('flag').onclick = () => { log('FLAG', { fen: game.fen(), said: $('said').textContent, shown: $('msg').textContent, frame: photo() }); msg('표시했어요. 게임이 끝나면 로그를 보내 주세요.'); };
+$('undo').onclick = () => { if (undo() && !solo()) msg('취소했어요. 실제로 둔 수를 아래 판에서 눌러 주세요.'); };
+$('new').onclick = () => { game = new Chess(); for (const c of [analyses, told, hints]) c.clear(); recent.length = 0; if (solo()) return startSolo(); selected = null; calibrate(); msg('말을 시작 배치로 놓고 판의 네 모서리를 눌러 주세요.'); };
+$('flag').onclick = () => { log('FLAG', { fen: game.fen(), said: $('said').textContent, shown: $('msg').textContent, frame: solo() ? undefined : photo() }); msg('표시했어요. 게임이 끝나면 로그를 보내 주세요.'); };
 for (const id of ['send', 'send0']) $(id).onclick = async () => { const t = await send(); (id === 'send' ? msg : x => { $('err').textContent = x; })(t); };
 $('wipe').onclick = async () => { await clear(); $('err').textContent = '로그를 지웠어요.'; };
 $('talk').onclick = () => {
@@ -287,7 +357,7 @@ function endTurn() {
 function said(t) { const s = $('said'); if (fresh) { s.textContent = ''; fresh = false; } s.textContent += t; }
 function persona() {
   return `너는 체스판 옆에 앉은 다정하고 유쾌한 체스 코치다. 항상 한국어로, 짧고 쉬운 말로, 한두 문장만 말한다.
-돕는 쪽: ${{ w: '백', b: '흑', both: '양쪽 모두 공평하게' }[cfg.side_]}. 상대에게 돕는 쪽의 계획을 알려 주지 않는다.
+${solo() ? '지금은 사용자가 화면에서 혼자 연습 중이다. 사용자는 백이고 앱의 체스 엔진이 흑을 둔다. 사용자가 "나이트 f3"처럼 둘 수를 말하면 record_move로 두어 준다. 무르고 싶다고 하면 undo_move를 부른다.\n' : ''}돕는 쪽: ${{ w: '백', b: '흑', both: '양쪽 모두 공평하게' }[cfg.side_]}. 상대에게 돕는 쪽의 계획을 알려 주지 않는다.
 훈수 방식: ${cfg.hint === 'hint' ? '힌트만 준다. 어디를 살펴볼지 질문하듯 알려 준다. 사용자가 답을 알려 달라고 분명히 말하면 그때만 수를 말한다.' : '좋은 수를 말하고 이유를 한 가지 설명한다.'}
 중요한 규칙:
 - 너는 판을 직접 보지 못한다. 앱이 판을 읽어 알려 준다. "[앱 알림]"에 적힌 사실이나 방금 부른 get_position 결과에 있는 것만 말한다.
@@ -306,6 +376,7 @@ const TOOLS = [
 async function tool(name, a) {
   if (!playing) return { error: '아직 판을 맞추는 중이다. 게임이 시작되지 않았다.' };
   if (name !== 'get_position' && !live.allowed()) return { error: '코치를 부르지 않은 대화다. 무시한다.' };
+  if (solo() && name === 'record_move' && game.turn() !== 'w') return { error: '지금은 AI(흑) 차례다.' };
   if (name === 'record_move') {
     const m = game.moves({ verbose: true }).find(x => x.from === a.from && x.to === a.to && (!x.promotion || x.promotion === 'q'));
     if (!m) return { error: '지금 둘 수 없는 수다.' };

@@ -31,23 +31,29 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
 #board .w{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 0 3px #000}#board .b{color:#111}
 #board button:focus-visible{outline:3px solid #2563eb;outline-offset:-3px}
 .row{display:flex;flex-wrap:wrap;gap:8px}.row button{flex:1 1 auto}
+#grade{border-radius:10px;padding:8px 12px;background:var(--panel);font-weight:600}#grade.bad{background:#7a3327}#grade.good{background:#2f6b45}
+#board .to{background-image:radial-gradient(circle,#2563ebcc 0 17%,transparent 18%)}
+#play.solo{max-width:520px;grid-template-columns:minmax(0,1fr)!important}
 #moves{font-size:14px;color:var(--dim);overflow-wrap:anywhere}
 @media(orientation:landscape) and (min-width:700px){#play{grid-template-columns:3fr 2fr}#board{max-width:min(100%,62vh)}}
 </style></head><body>
 <form id="setup">
-  <div><h1>체스 코치</h1><p class="dim" style="margin:0">폰을 거치대에 세워 체스판을 비추면, 둔 수를 따라가면서 말로 훈수를 둡니다. 시작 배치에서 켜 주세요.</p></div>
+  <div><h1>체스 코치</h1><p class="dim" style="margin:0">실제 판을 카메라로 비춰 훈수를 듣거나, 화면에서 AI를 상대로 혼자 연습합니다.</p></div>
+  <label>모드<select id="mode"><option value="cam">실제 판에서 두기 (카메라)</option><option value="solo">혼자 연습하기 (내가 백, AI가 흑)</option></select></label>
   <div id="saved" hidden><b>저장된 API 키를 씁니다</b> <span class="dim" id="tail"></span>
     <div class="row" style="margin-top:6px"><button type="button" id="change">키 바꾸기</button><button type="button" id="forget">키 지우기</button></div></div>
   <label id="keyBox">Gemini API 키<input type="text" name="username" autocomplete="username" value="체스 코치 Gemini 키" hidden><input id="key" name="password" type="password" autocomplete="current-password" placeholder="AI Studio에서 만든 키">
-    <small><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio에서 키 만들기</a>. 한 번 넣으면 이 브라우저에 저장되고, Google로만 보냅니다. 비워 두면 음성 없이 수 인식만 시험합니다.</small></label>
-  <label>도와줄 쪽<select id="side_"><option value="w">백</option><option value="b">흑</option><option value="both">둘 다</option></select></label>
+    <small><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio에서 키 만들기</a>. 한 번 넣으면 이 브라우저에 저장되고, Google로만 보냅니다. 비워 두면 음성 없이 화면 글로만 씁니다.</small></label>
+  <label class="solo">AI 실력<select id="level"><option value="easy">쉬움</option><option value="mid">보통</option><option value="hard">어려움</option></select></label>
+  <label class="solo">한 수마다 평가<select id="grade_"><option value="on">켜기</option><option value="off">끄기</option></select></label>
+  <label class="cam">도와줄 쪽<select id="side_"><option value="w">백</option><option value="b">흑</option><option value="both">둘 다</option></select></label>
   <label>훈수 방식<select id="hint"><option value="hint">힌트만 (답은 말하지 않기)</option><option value="move">좋은 수까지 알려주기</option></select></label>
-  <label>먼저 말 걸기<select id="chat"><option value="key">중요한 순간에만</option><option value="all">매 수마다</option><option value="ask">물어볼 때만</option></select></label>
+  <label class="cam">먼저 말 걸기<select id="chat"><option value="key">중요한 순간에만</option><option value="all">매 수마다</option><option value="ask">물어볼 때만</option></select></label>
   <label>마이크<select id="mic"><option value="ptt">말하기 버튼을 눌렀을 때만 듣기</option><option value="call">계속 듣고 "코치"라고 부르면 답하기</option></select>
     <small>주변이 시끄러우면 버튼 방식이 좋습니다.</small></label>
   <label>모델<select id="model"><option value="gemini-4-live">Gemini 4 Live (무료 등급 가능)</option><option value="gemini-live-1">Gemini Live 1 (유료 키 전용)</option></select>
     <small>무료 등급에서는 보낸 음성과 사진이 Google 제품 개선에 쓰이고 사람이 검토할 수 있습니다.</small></label>
-  <button class="main">카메라 켜기</button>
+  <button class="main" id="begin">카메라 켜기</button>
   <div><div class="row"><button type="button" id="send0">로그 보내기</button><button type="button" id="wipe">로그 지우기</button></div>
   <small>최근 5번의 기보, 판 사진, 코치와 나눈 말의 글이 이 브라우저에만 기록됩니다. 소리와 API 키는 기록하지 않고, 직접 보내기 전에는 어디로도 나가지 않습니다.</small></div><p id="err" role="alert" style="color:var(--bad);margin:0"></p>
 </form>
@@ -59,8 +65,9 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
     <div class="row" id="calib"><button id="reset">다시 찍기</button><button id="turn">방향 돌리기</button><button id="go" class="main" disabled>시작</button></div>
     <div id="game" hidden style="display:grid;gap:10px">
       <div id="said"><span class="dim">코치의 말이 여기에 나옵니다.</span></div>
+      <div id="grade" role="status" hidden></div>
       <div id="board"></div><div id="moves"></div>
-      <div class="row"><button id="undo">한 수 취소</button><button id="ask" class="main">힌트 줘</button><button id="talk">말하기</button><button id="recal">판 다시 맞추기</button><button id="new">새 게임</button><button id="flag">문제 표시</button><button id="send">로그 보내기</button></div>
+      <div class="row"><button id="undo">한 수 취소</button><button id="ask" class="main">힌트 줘</button><button id="talk">말하기</button><button id="gradeBtn">평가 끄기</button><button id="recal">판 다시 맞추기</button><button id="new">새 게임</button><button id="home">처음으로</button><button id="flag">문제 표시</button><button id="send">로그 보내기</button></div>
     </div>
   </div>
 </main>

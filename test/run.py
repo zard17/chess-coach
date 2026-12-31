@@ -26,7 +26,7 @@ paint();setInterval(paint,50);
 navigator.mediaDevices.getUserMedia=async c=>{const s=cv.captureStream(20);if(c.audio){const a=new AudioContext(),d=a.createMediaStreamDestination(),o=a.createOscillator();o.connect(d);o.start();d.stream.getAudioTracks().forEach(t=>s.addTrack(t))}return s};
 '''
 import chess_lines
-PART=sys.argv[1] if len(sys.argv)>1 else 'moves'  # moves | flow
+PART=sys.argv[1] if len(sys.argv)>1 else 'moves'  # moves | flow | solo
 ok=True
 def check(name,c,info=''):
     global ok; ok&=bool(c); print(('PASS ' if c else 'FAIL ')+name,info,flush=True)
@@ -49,6 +49,31 @@ with sync_playwright() as p:
         r.on_message(on)
     pg.route_web_socket(lambda u:'generativelanguage' in u,ws)
     pg.route('**/v1beta/models/**',lambda r:(vis.append(json.loads(r.request.post_data)),r.fulfill(json={'candidates':[{'content':{'parts':[{'text':'{"move":"none"}'}]}}]})))
+    if PART=='solo':
+        pg.add_init_script("const g=navigator.mediaDevices.getUserMedia;window.asked=[];navigator.mediaDevices.getUserMedia=c=>{asked.push(c);return g(c)}")
+        pg.goto(URL); pg.select_option('#mode','solo'); check('설정 화면 전환',pg.inner_text('#begin')=='연습 시작' and not pg.is_visible('#side_')); pg.screenshot(path='/tmp/solo_a.png')
+        hist=lambda:pg.evaluate("document.getElementById('moves').textContent.replace(/\\d+\\. /g,'').split(' ').filter(Boolean)")
+        def mv(a,b2,n):
+            pg.click(f'[data-sq={a}]'); pg.click(f'[data-sq={b2}]'); end=time.time()+12
+            while time.time()<end and len(hist())<n: zz(.1)
+            zz(.3); return hist()
+        # 키 없이: 카메라도 마이크도 묻지 않는다
+        pg.click('#begin'); pg.wait_for_selector('#play:not([hidden])'); check('권한 요청 없음',pg.evaluate('asked.length')==0 and not pg.is_visible('#cam'))
+        pg.click('[data-sq=e2]'); check('갈 수 있는 칸 표시',pg.locator('.to').count()==2); pg.click('[data-sq=e2]')
+        check('AI가 흑으로 응수',len(mv('e2','e4',2))==2,hist()); check('좋은 수 평가','e4' in pg.inner_text('#grade') and '수' in pg.inner_text('#grade'),pg.inner_text('#grade'))
+        pg.click('#undo'); zz(.3); check('무르면 내 차례',hist()==[])
+        mv('g2','g4',2); check('나쁜 수 평가','더 나은 수' in pg.inner_text('#grade'),pg.inner_text('#grade')); pg.screenshot(path='/tmp/solo_b.png')
+        pg.click('#gradeBtn'); check('평가 끄기',mv('h2','h3',4) and not pg.is_visible('#grade') and '켜기' in pg.inner_text('#gradeBtn'))
+        pg.click('#home'); pg.wait_for_selector('#setup:visible'); check('설정 기억',pg.input_value('#grade_')=='off' and pg.input_value('#mode')=='solo')
+        # 키 있으면: 마이크만, 평가를 말로
+        pg.select_option('#grade_','on'); pg.fill('#key','SECRETKEY'); pg.click('#begin'); pg.wait_for_selector('#play:not([hidden])')
+        check('마이크만 요청',pg.evaluate('asked.length==1&&asked[0].video===false'))
+        zz(.5); mv('f2','f3',2); zz(1); tx=[g['realtimeInput']['text'] for g in got if 'text' in g.get('realtimeInput',{})]
+        check('평가를 코치에게 전달',len(tx)==1 and '평가' in tx[0],tx)
+        socks[-1].send(json.dumps({'toolCall':{'functionCalls':[{'id':'1','name':'record_move','args':{'from':'b1','to':'c3'}}]}})); zz(4)
+        check('말로 두기',len(hist())==4 and hist()[2]=='Nc3',hist())
+        pg.click('#new'); zz(.5); check('새 게임',hist()==[] and '백으로' in pg.inner_text('#msg'))
+        check('페이지 오류 없음',not errs,errs); b.close(); print('ALL PASS' if ok else 'SOME FAILED'); sys.exit(not ok)
     pg.goto(URL); pg.fill('#key','SECRETKEY'); pg.select_option('#chat','all'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
     pg.screenshot(path='/tmp/'+PART+'_s1.png')
     def corner(u,v):

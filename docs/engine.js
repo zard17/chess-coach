@@ -15,6 +15,17 @@ export class Engine {
       this.w.addEventListener('message', f); this.w.postMessage(cmd);
     });
   }
+  // 상대 역할로 한 수를 고른다. 실력을 낮췄다가 분석용으로 되돌린다.
+  play(fen, { skill, depth }) {
+    const run = this.chain.then(async () => {
+      let best = ''; this.w.postMessage('setoption name Skill Level value ' + skill); this.w.postMessage('position fen ' + fen);
+      try { await this.ask('go depth ' + depth, 'bestmove', l => { if (l.startsWith('bestmove')) best = l.split(' ')[1]; }); }
+      finally { this.w.postMessage('setoption name Skill Level value 20'); }
+      return best;
+    });
+    this.chain = run.catch(() => {});
+    return run;
+  }
   // [{score, mate, pv:[uci]}] 점수는 둘 차례인 쪽 기준 센티폰
   analyse(fen, ms = 600) {
     const run = this.chain.then(async () => {
