@@ -10,6 +10,18 @@ const GLYPH = { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛', k: '♚' };
 const cfg = {}, FIELDS = ['key', 'side_', 'hint', 'chat', 'model'];
 const store = { get: k => { try { return localStorage.getItem('coach.' + k); } catch { return null; } }, set: (k, x) => { try { localStorage.setItem('coach.' + k, x); } catch {} } };
 for (const f of FIELDS) { const s = store.get(f); if (s) $(f).value = s; }
+function keyView() {
+  const k = store.get('key'); $('saved').hidden = !k; $('keyBox').hidden = !!k;
+  $('tail').textContent = k ? '끝자리 ' + k.slice(-4) : '';
+}
+keyView();
+$('change').onclick = () => { $('saved').hidden = true; $('keyBox').hidden = false; $('key').value = ''; $('key').focus(); };
+$('forget').onclick = () => { try { localStorage.removeItem('coach.key'); } catch {} $('key').value = ''; keyView(); };
+// Chrome 비밀번호 관리자에도 저장을 권해, 같은 Google 계정의 다른 기기에서 자동으로 채워지게 한다.
+function remember(key) {
+  if (!key || key === store.get('key') || !window.PasswordCredential) return;
+  try { navigator.credentials.store(new PasswordCredential({ id: '체스 코치 Gemini 키', password: key })).catch(() => {}); } catch {}
+}
 
 let stream, engine, live, corners = [], drag = -1, playing = false;
 let game = new Chess(), refs = [], banned = new Map(), analyses = new Map(), selected = null;
@@ -19,6 +31,7 @@ const tag = (id, t, c) => { $(id).textContent = t; $(id).className = c || ''; };
 
 $('setup').onsubmit = async e => {
   e.preventDefault(); $('err').textContent = '';
+  remember($('key').value.trim());
   for (const f of FIELDS) { cfg[f] = $(f).value.trim(); store.set(f, cfg[f]); }
   const btn = e.submitter; if (btn) btn.disabled = true;
   try {

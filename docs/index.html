@@ -36,8 +36,10 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
 </style></head><body>
 <form id="setup">
   <div><h1>체스 코치</h1><p class="dim" style="margin:0">폰을 거치대에 세워 체스판을 비추면, 둔 수를 따라가면서 말로 훈수를 둡니다. 시작 배치에서 켜 주세요.</p></div>
-  <label>Gemini API 키<input id="key" type="password" autocomplete="off" placeholder="AI Studio에서 만든 키">
-    <small><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio에서 키 만들기</a>. 키는 이 폰 브라우저에만 저장되고 Google로만 보냅니다. 비워 두면 음성 없이 수 인식만 시험합니다.</small></label>
+  <div id="saved" hidden><b>저장된 API 키를 씁니다</b> <span class="dim" id="tail"></span>
+    <div class="row" style="margin-top:6px"><button type="button" id="change">키 바꾸기</button><button type="button" id="forget">키 지우기</button></div></div>
+  <label id="keyBox">Gemini API 키<input type="text" name="username" autocomplete="username" value="체스 코치 Gemini 키" hidden><input id="key" name="password" type="password" autocomplete="current-password" placeholder="AI Studio에서 만든 키">
+    <small><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio에서 키 만들기</a>. 한 번 넣으면 이 브라우저에 저장되고, Google로만 보냅니다. 비워 두면 음성 없이 수 인식만 시험합니다.</small></label>
   <label>도와줄 쪽<select id="side_"><option value="w">백</option><option value="b">흑</option><option value="both">둘 다</option></select></label>
   <label>훈수 방식<select id="hint"><option value="hint">힌트만 (답은 말하지 않기)</option><option value="move">좋은 수까지 알려주기</option></select></label>
   <label>먼저 말 걸기<select id="chat"><option value="key">중요한 순간에만</option><option value="all">매 수마다</option><option value="ask">물어볼 때만</option></select></label>
