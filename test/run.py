@@ -51,6 +51,8 @@ with sync_playwright() as p:
     pg.route('**/v1beta/models/**',lambda r:(vis.append(json.loads(r.request.post_data)),r.fulfill(json={'candidates':[{'content':{'parts':[{'text':'{"move":"none"}'}]}}]})))
     if PART=='solo':
         pg.add_init_script("const g=navigator.mediaDevices.getUserMedia;window.asked=[];navigator.mediaDevices.getUserMedia=c=>{asked.push(c);return g(c)}")
+        pg.goto(URL+'?password=abc'); check('주소에 든 키 지우고 알림',pg.url==URL and pg.is_visible('#leak'))
+        import re; h,j=open(APP+'/index.html').read(),open(APP+'/app.js').read(); ver=re.search("VERSION = '(.+?)'",j)[1]; check('버전 표기 일치',set(re.findall(r'\?v=([\w-]+)',h))=={ver} and f'content="{ver}"' in h)
         pg.goto(URL); pg.select_option('#mode','solo'); check('설정 화면 전환',pg.inner_text('#begin')=='연습 시작' and not pg.is_visible('#side_')); pg.screenshot(path='/tmp/solo_a.png')
         hist=lambda:pg.evaluate("document.getElementById('moves').textContent.replace(/\\d+\\. /g,'').split(' ').filter(Boolean)")
         def mv(a,b2,n):

@@ -4,7 +4,11 @@ import { Engine } from './engine.js';
 import { Live, askVision } from './live.js';
 import { log, hide, send, clear } from './log.js';
 
-const VERSION = '2026-12-31e';
+const VERSION = '2026-12-31f';
+// 화면과 코드의 버전이 다르면(브라우저 캐시) 새 화면을 한 번 다시 받는다.
+if (document.querySelector('meta[name=version]')?.content !== VERSION && !location.search.includes('fresh=')) {
+  location.replace(location.pathname + '?fresh=' + VERSION); throw new Error('새 버전을 받는 중');
+}
 
 const $ = id => document.getElementById(id), v = $('v'), ov = $('ov');
 const VISION_MODEL = 'gemini-3.8-flash';
@@ -45,7 +49,7 @@ $('setup').onsubmit = async e => {
   for (const f of FIELDS) { cfg[f] = $(f).value.trim(); store.set(f, cfg[f]); }
   if (solo()) cfg.side_ = 'w';
   hide(cfg.key); log('start', { version: VERSION, settings: { ...cfg, key: !!cfg.key }, agent: navigator.userAgent });
-  const btn = e.submitter; if (btn) btn.disabled = true;
+  const btn = e.submitter; const label = btn?.textContent; if (btn) { btn.disabled = true; btn.textContent = '켜는 중'; }
   try {
     const video = solo() ? false : { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } };
     if ((video || cfg.key) && !navigator.mediaDevices?.getUserMedia) throw new Error('카메라는 https 주소나 localhost에서만 열립니다.');
@@ -69,7 +73,7 @@ $('setup').onsubmit = async e => {
     stream?.getTracks().forEach(t => t.stop()); live?.stop(); live = null;
     $('err').textContent = err.name === 'NotAllowedError' ? '카메라나 마이크 권한이 거절됐어요. 브라우저 사이트 설정에서 허용해 주세요.' + (solo() ? ' API 키를 지우면 마이크 없이도 연습할 수 있어요.' : '') : err.message;
   }
-  if (btn) btn.disabled = false;
+  if (btn) { btn.disabled = false; btn.textContent = label; }
 };
 async function lock() { try { await navigator.wakeLock?.request('screen'); } catch {} }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && stream) lock(); });
@@ -77,14 +81,14 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && st
 // ---------- 판 맞추기 ----------
 function calibrate() {
   playing = false; corners = []; $('calib').hidden = false; $('game').style.display = 'none'; $('go').disabled = true;
-  msg('화면에서 체스판의 네 모서리를 차례로 눌러 주세요.'); draw();
+  msg('카메라 화면에서 체스판의 네 모서리를 눌러 주세요 (0/4). 다 누르면 시작 버튼이 켜져요.'); draw();
 }
 const toVideo = e => { const r = ov.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width * v.videoWidth, y: (e.clientY - r.top) / r.height * v.videoHeight }; };
 ov.onpointerdown = e => {
   if (playing) return;
   const p = toVideo(e), near = v.videoWidth * .05;
   drag = corners.findIndex(c => Math.hypot(c.x - p.x, c.y - p.y) < near);
-  if (drag < 0 && corners.length < 4) { corners.push(p); if (corners.length === 4) orient(); }
+  if (drag < 0 && corners.length < 4) { corners.push(p); if (corners.length === 4) orient(); else msg(`네 모서리를 눌러 주세요 (${corners.length}/4).`); }
   if (drag >= 0) ov.setPointerCapture(e.pointerId);
   draw();
 };

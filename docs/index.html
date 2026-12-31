@@ -2,6 +2,13 @@
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>체스 코치</title>
+<meta name="version" content="2026-12-31f">
+<!-- 배포할 때마다 버전을 app.js의 VERSION, 위 meta, 아래 주소에서 함께 바꾼다. 브라우저가 옛 파일과 새 파일을 섞어 쓰지 않게 한다. -->
+<script type="importmap">{"imports":{"./vision.js":"./vision.js?v=2026-12-31f","./engine.js":"./engine.js?v=2026-12-31f","./live.js":"./live.js?v=2026-12-31f","./log.js":"./log.js?v=2026-12-31f"}}</script>
+<script>
+// 예전 버전의 오류로 키가 주소에 들어갔다면 바로 지우고 알린다.
+if (/[?&]password=./.test(location.search)) { history.replaceState(null, '', location.pathname); addEventListener('DOMContentLoaded', () => { document.getElementById('leak').hidden = false; }); }
+</script>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='88' font-size='90'>♞</text></svg>">
 <style>
 :root{--bg:#1d3b2f;--panel:#264c3d;--ink:#f6f0df;--dim:#b9c9ba;--light:#ecd9b4;--dark:#a8693d;--hot:#ffcf4a;--bad:#ff9b85;color-scheme:dark}
@@ -37,12 +44,13 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
 #moves{font-size:14px;color:var(--dim);overflow-wrap:anywhere}
 @media(orientation:landscape) and (min-width:700px){#play{grid-template-columns:3fr 2fr}#board{max-width:min(100%,62vh)}}
 </style></head><body>
-<form id="setup">
+<form id="setup" onsubmit="document.getElementById('err').textContent='앱을 불러오지 못했어요. 페이지를 새로 고친 뒤 다시 눌러 주세요.';return false">
+  <p id="leak" role="alert" hidden style="margin:0;padding:12px;border-radius:10px;background:#7a3327">이전 버전의 오류로 API 키가 페이지 주소에 들어갔습니다. <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio</a>에서 그 키를 지우고 새 키를 만들어 주세요.</p>
   <div><h1>체스 코치</h1><p class="dim" style="margin:0">실제 판을 카메라로 비춰 훈수를 듣거나, 화면에서 AI를 상대로 혼자 연습합니다.</p></div>
   <label>모드<select id="mode"><option value="cam">실제 판에서 두기 (카메라)</option><option value="solo">혼자 연습하기 (내가 백, AI가 흑)</option></select></label>
   <div id="saved" hidden><b>저장된 API 키를 씁니다</b> <span class="dim" id="tail"></span>
     <div class="row" style="margin-top:6px"><button type="button" id="change">키 바꾸기</button><button type="button" id="forget">키 지우기</button></div></div>
-  <label id="keyBox">Gemini API 키<input type="text" name="username" autocomplete="username" value="체스 코치 Gemini 키" hidden><input id="key" name="password" type="password" autocomplete="current-password" placeholder="AI Studio에서 만든 키">
+  <label id="keyBox">Gemini API 키<input type="text" autocomplete="username" value="체스 코치 Gemini 키" hidden><input id="key" type="password" autocomplete="current-password" placeholder="AI Studio에서 만든 키">
     <small><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio에서 키 만들기</a>. 한 번 넣으면 이 브라우저에 저장되고, Google로만 보냅니다. 비워 두면 음성 없이 화면 글로만 씁니다.</small></label>
   <label class="solo">AI 실력<select id="level"><option value="easy">쉬움</option><option value="mid">보통</option><option value="hard">어려움</option></select></label>
   <label class="solo">한 수마다 평가<select id="grade_"><option value="on">켜기</option><option value="off">끄기</option></select></label>
@@ -71,4 +79,4 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
     </div>
   </div>
 </main>
-<script type="module" src="app.js"></script></body></html>
+<script type="module" src="app.js?v=2026-12-31f"></script></body></html>
