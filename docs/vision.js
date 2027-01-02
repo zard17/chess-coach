@@ -66,25 +66,6 @@ export function cellDiff(a, b) {
 }
 export const normalize = raw => raw.map(v => Math.max(0, Math.min(1, (v - 6) / 24)));
 
-// 시작 배치에서 어느 쪽이 백인지 추정한다. 시계방향으로 몇 번 돌릴지와 확신도를 준다.
-export function guessRotation(img, sorted) {
-  const scores = [0, 1, 2, 3].map(n => {
-    const w = warp(img, rotate(sorted, n)), tex = [], lum = [];
-    for (let k = 0; k < 64; k++) {
-      let s = 0, s2 = 0, c = 0;
-      for (let y = 4; y < CELL - 4; y++) for (let x = 4; x < CELL - 4; x++) {
-        const o = (((k >> 3) * CELL + y) * SIZE + (k % 8) * CELL + x) * 3, v = (w[o] + w[o + 1] + w[o + 2]) / 3;
-        s += v; s2 += v * v; c++;
-      }
-      lum.push(s / c); tex.push(Math.sqrt(Math.max(0, s2 / c - (s / c) ** 2)));
-    }
-    const avg = (arr, rows) => rows.flatMap(r => arr.slice(r * 8, r * 8 + 8)).reduce((x, y) => x + y, 0) / rows.length / 8;
-    return avg(tex, [0, 1, 6, 7]) - avg(tex, [2, 3, 4, 5]) + (avg(lum, [6, 7]) - avg(lum, [0, 1])) / 2;
-  });
-  const order = [0, 1, 2, 3].sort((a, b) => scores[b] - scores[a]);
-  return { turns: order[0], sure: scores[order[0]] - scores[order[1]] > 6 };
-}
-
 const idx = sq => (8 - +sq[1]) * 8 + 'abcdefgh'.indexOf(sq[0]);
 export function moveCells(m) {
   const c = [idx(m.from), idx(m.to)], r = m.from[1];
@@ -123,35 +104,6 @@ export function matchMove(game, d, banned = new Set()) {
     if (two[0]?.s > .5 && two[0].s - (two[1]?.s ?? -1) > .1) return { kind: 'move', moves: two[0].moves, s: two[0].s };
   }
   return { kind: 'unsure', candidates: one.slice(0, 10).map(c => c.moves[0]) };
-}
-
-// 시작 배치에서 흰말, 검은말, 빈칸의 모습을 익혀 두고, 기록된 국면과 실제 판이 어긋났는지 살핀다.
-function looks(img, corners, base) {
-  const H = homography(corners), gx = H(.6, .5).y - H(.4, .5).y, gy = H(.5, .6).y - H(.5, .4).y;
-  // 말의 밑동이 있는 카메라 쪽 부분만 본다. 뒤쪽은 앞줄 말의 머리에 가려진다.
-  const ox = Math.abs(gx) > Math.abs(gy) ? Math.sign(gx) * 3 : 0, oy = ox ? 0 : Math.sign(gy) * 3;
-  const adj = base ? tone(base, img) : [[1, 0], [1, 0], [1, 0]];
-  return Array.from({ length: 64 }, (_, k) => {
-    const f = [0, 0, 0]; let l = 0, l2 = 0, n = 0;
-    for (let y = 7 + oy; y < 17 + oy; y++) for (let x = 7 + ox; x < 17 + ox; x++) {
-      const o = (((k >> 3) * CELL + y) * SIZE + (k % 8) * CELL + x) * 3; let v = 0;
-      for (let c = 0; c < 3; c++) { const q = (img[o + c] - adj[c][1]) / adj[c][0]; f[c] += q; v += q / 3; }
-      l += v; l2 += v * v; n++;
-    }
-    return [...f.map(v => v / n), 2 * Math.sqrt(Math.max(0, l2 / n - (l / n) ** 2))];
-  });
-}
-const kinds = game => game.board().flat().map(p => p ? p.color : '.');
-export const learn = (img, corners, game) => ({ base: img, f: looks(img, corners), k: kinds(game) });
-export function mismatches(know, img, corners, game) {
-  const now = looks(img, corners, know.base), want = kinds(game), out = [];
-  for (let i = 0; i < 64; i++) {
-    const shade = ((i >> 3) + i) % 2, d = { w: 1e9, b: 1e9, '.': 1e9 };
-    for (let j = 0; j < 64; j++) if (((j >> 3) + j) % 2 === shade) d[know.k[j]] = Math.min(d[know.k[j]], Math.hypot(...now[i].map((v, c) => v - know.f[j][c])));
-    const best = Math.min(d.w, d.b, d['.']);
-    if (d[want[i]] > 20 && d[want[i]] > 2 * best) out.push('abcdefgh'[i % 8] + (8 - (i >> 3)));
-  }
-  return out;
 }
 
 // 격자 교차점 49곳의 명암 무늬로 판 위치를 정확히 맞춘다. 손으로 찍은 오차와 폰이 밀린 것을 바로잡는다.
@@ -220,8 +172,6 @@ export function snap(img, corners, wide = false) {
   }
   return out.sort((x, y) => y.score - x.score);
 }
-export const fit = (img, corners) => gridScore(grayOf(img), img.width, img.height, corners);
-
 // ---------- 모서리를 찍지 않고 판 찾기 ----------
 // 1) 네 칸이 만나는 점을 찾고 2) 점들을 격자로 이어 3) 7x7 교차점이 가장 잘 맞는 자리에 판을 놓는다.
 function crossings(g, w, h) {
@@ -273,7 +223,7 @@ function grow(pts, p, a, b) {
   }
   return [...got.values()];
 }
-// 찾으면 { corners(시계방향, a1이 어두운 칸), score }, 못 찾으면 null. 백과 흑의 방향은 guessRotation이 정한다.
+// 찾으면 { corners(시계방향, a1이 어두운 칸), score }, 못 찾으면 null. 백과 흑의 방향은 scene.js의 orient가 정한다.
 export function detect(img) {
   const full = grayOf(img), k = Math.max(1, Math.round(Math.max(img.width, img.height) / 640)), w = Math.floor(img.width / k), h = Math.floor(img.height / k), g = new Float32Array(w * h);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { let t = 0; for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) t += full[(y * k + a) * img.width + x * k + b]; g[y * w + x] = t / k / k; }
@@ -320,38 +270,3 @@ export function pieceRows(img, corners) {
   return Math.max(rate(k => !mid(k)) - rate(mid), rate(k => !side(k)) - rate(side));
 }
 
-const total = d => d.reduce((a, b) => a + b, 0);
-// 기준 화면과 비교하기 전에 판 위치를 다시 맞춘다. 폰이 밀리면 거의 모든 칸이 바뀐 것처럼 보이기 때문이다.
-// 후보 가운데 기준 화면과 가장 비슷한 것을 고른다. far: 많이 움직였을 때 화면 전체에서 다시 찾는다.
-export function align(img, corners, ref, far = false) {
-  const see = c => { const view = warp(img, c); return { corners: c, view, d: normalize(cellDiff(ref, view)) }; };
-  const cur = see(corners), gray = grayOf(img); let best = cur;
-  // 한두 수 만큼만 달라 보이는 답이 나오면 거기서 멈춘다. 느린 폰에서도 1초 안에 끝나게 한다.
-  const attempt = c => { const r = see(polish(gray, img.width, img.height, c, ref)); if (total(r.d) < total(best.d)) best = r; return best.d.filter(x => x > .15).length <= 5; };
-  if (!attempt(corners) && !snap(img, corners).filter(r => r.score > .45).slice(0, 3).some(r => attempt(r.corners)) && far) {
-    const f = detect(img); if (f) [0, 1, 2, 3].some(n => attempt(rotate(f.corners, n)));
-  }
-  return { ...best, moved: best !== cur && total(best.d) < total(cur.d) * .8 };
-}
-// 격자는 말에 가려진 가장자리에서 조금 부정확하다. 기준 화면과 겹쳐 보며 몇 화소까지 마저 맞춘다.
-// 칸마다 차이의 상한을 두어, 말이 옮겨진 칸이 전체를 끌고 가지 못하게 한다.
-function polish(gray, w, h, c, ref) {
-  const P = [];
-  for (let k = 0; k < 64; k++) for (let a = 0; a < 5; a++) for (let b = 0; b < 5; b++) {
-    const x = (k % 8) * CELL + 2 + b * 5, y = (k >> 3) * CELL + 2 + a * 5; let t = 0;
-    for (const [i, j] of [[0, 0], [1, 0], [0, 1], [-1, 0], [0, -1]]) { const o = ((y + j) * SIZE + x + i) * 3; t += (ref[o] + ref[o + 1] + ref[o + 2]) / 15; }
-    P.push([(x + .5) / SIZE, (y + .5) / SIZE, t]);
-  }
-  const get = q => { const H = homography(q); return P.map(([u, v]) => { const p = H(u, v), x = Math.max(0, Math.min(w - 1, p.x | 0)), y = Math.max(0, Math.min(h - 1, p.y | 0)); return gray[y * w + x]; }); };
-  const gain = median(get(c).map((v, i) => v / Math.max(20, P[i][2])));
-  const cost = q => { const g = get(q); let t = 0; for (let k = 0; k < 64; k++) { let e = 0; for (let i = k * 25; i < k * 25 + 25; i++) e += Math.abs(g[i] / gain - P[i][2]); t += Math.min(18, e / 25); } return t; };
-  const cell = Math.hypot(c[2].x - c[3].x, c[2].y - c[3].y) / 8; let f = cost(c);
-  for (let step = cell * .12; step > .4; step /= 2) for (let round = 0, moved = true; moved && round < 8; round++) {
-    moved = false;
-    for (const set of [[0, 1, 2, 3], [0, 1], [1, 2], [2, 3], [3, 0], [0], [1], [2], [3]]) for (const [dx, dy] of [[step, 0], [-step, 0], [0, step], [0, -step]]) {
-      const n = c.map((p, i) => set.includes(i) ? { x: p.x + dx, y: p.y + dy } : p), v = cost(n);
-      if (v < f - .02) { f = v; c = n; moved = true; }
-    }
-  }
-  return c;
-}

@@ -8,10 +8,11 @@ const WORKLET = `registerProcessor('mic', class extends AudioWorkletProcessor {
 
 export class Live {
   // on: {status(text, state), said(text), turn(), listening(bool), stale(item) -> bool, tool(name, args) -> object}
-  // micMode 'ptt': 버튼을 눌렀을 때만 마이크를 보낸다. 'call': 늘 듣되 "코치"라고 부른 말에만 소리를 낸다.
+  // wants(글) -> bool: 들은 말이 코치에게 한 말인지
+  // micMode 'ptt': 버튼을 눌렀을 때만 마이크를 보낸다. 'call', 'open': 늘 듣되 wants가 참인 말에만 소리를 낸다.
   constructor({ key, model, system, tools, on, micMode }) {
     Object.assign(this, { key, model, system, tools, on, micMode });
-    this.listening = false; this.approved = false; this.dropping = false; this.held = []; this.heard = '';
+    this.spokeAt = 0; this.listening = false; this.approved = false; this.dropping = false; this.held = []; this.heard = '';
     this.handle = null; this.ready = false; this.closed = false; this.tries = 0; this.queued = null;
     this.playing = new Set(); this.nextAt = 0; this.generating = false; this.muted = false;
   }
@@ -25,7 +26,7 @@ export class Live {
     this.mic.createMediaStreamSource(new MediaStream(stream.getAudioTracks())).connect(node);
     let idle = 0;
     node.port.onmessage = e => {
-      const open = this.micMode === 'ptt' ? this.listening : !this.muted;
+      const open = this.micMode === 'ptt' ? this.listening : !this.muted && !this.talking();
       // 입력이 120초 없으면 서버가 연결을 끊으므로, 마이크가 닫혀 있으면 20초마다 무음을 보낸다.
       if (!open && ++idle < 200) return;
       if (!open) new Uint8Array(e.data).fill(0);
@@ -44,7 +45,7 @@ export class Live {
       systemInstruction: { parts: [{ text: this.system }] },
       tools: [{ functionDeclarations: this.tools }],
       // 주변 소리가 코치의 말을 끊고 처음부터 다시 말하게 만들지 않게 한다.
-      realtimeInputConfig: { activityHandling: 'NO_INTERRUPTION' },
+      realtimeInputConfig: { activityHandling: 'NO_INTERRUPTION', automaticActivityDetection: { silenceDurationMs: 500 } },
       inputAudioTranscription: {}, outputAudioTranscription: {},
       contextWindowCompression: { slidingWindow: {} },
       sessionResumption: this.handle ? { handle: this.handle } : {},
@@ -67,6 +68,10 @@ export class Live {
     };
   }
   send(o) { if (this.ready && this.ws.readyState === 1) { this.ws.send(JSON.stringify(o)); return true; } return false; }
+  // 코치의 목소리가 스피커에서 마이크로 되돌아와 스스로 대답하지 않게, 말하는 동안은 듣지 않는다.
+  talking() { return this.playing.size > 0 || performance.now() - this.spokeAt < 250 && this.spokeAt > 0; }
+  // 코치가 마지막으로 소리를 낸 뒤 지난 시간(ms)
+  idleFor() { return this.playing.size || this.queued ? 0 : this.spokeAt ? performance.now() - this.spokeAt : 1e9; }
   listen(on) {
     clearTimeout(this.timer);
     if (on && !this.ready) return;
@@ -75,8 +80,8 @@ export class Live {
     this.listening = on; this.on.listening(on);
   }
   // 코치가 말하는 중이면 끝난 뒤에 최신 알림 하나만 보낸다.
-  // item: {text, fen}
-  notify(item) { this.queued = item; this.flush(); }
+  // item: {text, fen, valid, big}
+  notify(item) { if (this.queued?.big && !item.big && !this.on.stale(this.queued)) return; this.queued = item; this.flush(); }
   flush() {
     if (this.queued && this.on.stale(this.queued)) this.queued = null;
     if (!this.queued || this.generating || this.listening || this.playing.size || !this.ready) return;
@@ -98,7 +103,7 @@ export class Live {
     if (c) {
       if (c.interrupted) { this.hush(); this.generating = false; }
       for (const p of c.modelTurn?.parts ?? []) if (p.inlineData) { this.generating = true; if (this.listening && !this.dropping) this.listen(false); this.emit(() => this.play(p.inlineData.data)); }
-      if (c.inputTranscription?.text) { this.heard += c.inputTranscription.text; if (/코\s*치|coach/i.test(this.heard)) this.approve(); }
+      if (c.inputTranscription?.text) { this.heard += c.inputTranscription.text; if (this.on.wants(this.heard)) this.approve(); }
       if (c.outputTranscription?.text) this.emit(() => this.on.said(c.outputTranscription.text));
       if (c.interrupted) this.on.log('interrupted');
       // 부르지 않은 주변 대화의 내용은 남기지 않고, 무시했다는 사실만 남긴다.
@@ -120,19 +125,19 @@ export class Live {
     for (let i = 0; i < n; i++) ch[i] = ((s.charCodeAt(2 * i) | s.charCodeAt(2 * i + 1) << 8) << 16 >> 16) / 32768;
     const src = this.out.createBufferSource(); src.buffer = buf; src.connect(this.out.destination);
     this.nextAt = Math.max(this.nextAt, this.out.currentTime + .05); src.start(this.nextAt); this.nextAt += buf.duration;
-    this.playing.add(src); src.onended = () => { this.playing.delete(src); this.flush(); };
+    this.playing.add(src); src.onended = () => { this.playing.delete(src); this.spokeAt = performance.now(); this.flush(); };
   }
   hush() { for (const s of this.playing) { s.onended = null; s.stop(); } this.playing.clear(); this.nextAt = 0; }
   stop() { clearTimeout(this.timer); clearTimeout(this.quiet); this.closed = true; this.ready = false; this.ws?.close(); if (this.out) this.hush(); this.out?.close(); this.mic?.close(); }
 }
 
 // 색 차이로 확신이 없을 때 전후 사진을 보여 주고 후보 중에서 고르게 한다.
-export async function askVision({ key, model, before, after, fen, turn, candidates }) {
+export async function askVision({ key, model, before, after, fen, side, turn, candidates }) {
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({
       contents: [{ parts: [
-        { text: `Two top-down rectified photos of the same chessboard (a8 top-left, h1 bottom-right). Pieces lean because of perspective. Position in the first photo (FEN): ${fen}. ${turn} moved at most once between the photos. Which move was completed? Answer "none" if no move was completed, a hand hides the board, or you are not sure.\nBefore:` },
+        { text: `Two photos of the same chessboard from the same camera. White's home side is at the ${side} of the photo. Nearer pieces can hide farther ones. Position in the first photo (FEN): ${fen}. ${turn} moved at most once between the photos. Which move was completed? Answer "none" if no move was completed, a hand hides the board, or you are not sure.\nBefore:` },
         { inlineData: { mimeType: 'image/jpeg', data: before } }, { text: 'After:' }, { inlineData: { mimeType: 'image/jpeg', data: after } }] }],
       generationConfig: { responseMimeType: 'application/json', responseSchema: { type: 'OBJECT', properties: { move: { type: 'STRING', enum: [...candidates, 'none'] } }, required: ['move'] } },
     }),

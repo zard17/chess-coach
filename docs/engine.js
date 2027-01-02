@@ -27,7 +27,7 @@ export class Engine {
     return run;
   }
   // [{score, mate, pv:[uci]}] 점수는 둘 차례인 쪽 기준 센티폰
-  analyse(fen, ms = 600) {
+  analyse(fen, ms = 400) {
     const run = this.chain.then(async () => {
       const lines = [];
       this.w.postMessage('position fen ' + fen);

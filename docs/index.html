@@ -2,9 +2,9 @@
 <html lang="ko"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>체스 코치</title>
-<meta name="version" content="2026-12-31h">
+<meta name="version" content="2027-01-02a">
 <!-- 배포할 때마다 버전을 app.js의 VERSION, 위 meta, 아래 주소에서 함께 바꾼다. 브라우저가 옛 파일과 새 파일을 섞어 쓰지 않게 한다. -->
-<script type="importmap">{"imports":{"./vision.js":"./vision.js?v=2026-12-31h","./engine.js":"./engine.js?v=2026-12-31h","./live.js":"./live.js?v=2026-12-31h","./log.js":"./log.js?v=2026-12-31h"}}</script>
+<script type="importmap">{"imports":{"./vision.js":"./vision.js?v=2027-01-02a","./scene.js":"./scene.js?v=2027-01-02a","./rules.js":"./rules.js?v=2027-01-02a","./engine.js":"./engine.js?v=2027-01-02a","./live.js":"./live.js?v=2027-01-02a","./log.js":"./log.js?v=2027-01-02a"}}</script>
 <script>
 // 로그 서버 (Firebase Firestore). 주소 끝에 #log=코드 를 붙여 연 폰에서만 켜진다. 코드는 이 저장소에 적지 않는다.
 window.coachLog = {
@@ -60,6 +60,7 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
 #board button:focus-visible{outline:3px solid #2563eb;outline-offset:-3px}
 .row{display:flex;flex-wrap:wrap;gap:8px}.row button{flex:1 1 auto}
 #grade{border-radius:10px;padding:8px 12px;background:var(--panel);font-weight:600}#grade.bad{background:#7a3327}#grade.good{background:#2f6b45}
+#board .why{box-shadow:inset 0 0 0 5px #e0532f}
 #board .to{background-image:radial-gradient(circle,#2563ebcc 0 17%,transparent 18%)}
 #play.solo{max-width:520px;grid-template-columns:minmax(0,1fr)!important}
 #moves{font-size:14px;color:var(--dim);overflow-wrap:anywhere}
@@ -75,17 +76,17 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
     <small><a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">AI Studio에서 키 만들기</a>. 한 번 넣으면 이 브라우저에 저장되고, Google로만 보냅니다. 비워 두면 음성 없이 화면 글로만 씁니다.</small></label>
   <label class="solo">AI 실력<select id="level"><option value="easy">쉬움</option><option value="mid">보통</option><option value="hard">어려움</option></select></label>
   <label class="solo">한 수마다 평가<select id="grade_"><option value="on">켜기</option><option value="off">끄기</option></select></label>
-  <label class="cam">도와줄 쪽<select id="side_"><option value="w">백</option><option value="b">흑</option><option value="both">둘 다</option></select></label>
+  <label class="cam">도와줄 쪽<select id="side_"><option value="both">백과 흑 둘 다</option><option value="w">백만</option><option value="b">흑만</option></select></label>
   <label>훈수 방식<select id="hint"><option value="hint">힌트만 (답은 말하지 않기)</option><option value="move">좋은 수까지 알려주기</option></select></label>
-  <label class="cam">먼저 말 걸기<select id="talk_"><option value="all">매 수마다</option><option value="key">중요한 순간에만</option><option value="ask">물어볼 때만</option></select></label>
-  <label>마이크<select id="mic"><option value="ptt">말하기 버튼을 눌렀을 때만 듣기</option><option value="call">계속 듣고 "코치"라고 부르면 답하기</option></select>
-    <small>주변이 시끄러우면 버튼 방식이 좋습니다.</small></label>
+  <label class="cam">먼저 말 걸기<select id="talk_"><option value="all">옆에서 자연스럽게</option><option value="key">실수하거나 헷갈릴 때만</option><option value="ask">물어볼 때만</option></select></label>
+  <label>마이크<select id="mic"><option value="open">그냥 말하면 답하기 (체스 이야기에만)</option><option value="call">"코치"라고 부르면 답하기</option><option value="ptt">말하기 버튼을 눌렀을 때만 듣기</option></select>
+    <small>엉뚱한 말에 자꾸 대답하면 다른 방식으로 바꿔 보세요.</small></label>
   <label>모델<select id="model"><option value="gemini-4-live">Gemini 4 Live (무료 등급 가능)</option><option value="gemini-live-1">Gemini Live 1 (유료 키 전용)</option></select>
     <small>무료 등급에서는 보낸 음성과 사진이 Google 제품 개선에 쓰이고 사람이 검토할 수 있습니다.</small></label>
   <button class="main" id="begin">카메라 켜기</button>
   <div><div class="row"><button type="button" id="send0">로그 보내기</button><button type="button" id="wipe">로그 지우기</button></div>
   <p id="remote" hidden style="margin:8px 0">문제를 바로 찾을 수 있게 <b>로그를 자동으로 보내는 중</b>입니다. 오류, 기보, 코치와 나눈 말의 글을 보내고, 사진은 <b>문제 표시</b>를 눌렀을 때만 보냅니다. <button type="button" id="remoteOff">자동 전송 끄기</button></p>
-  <small>최근 5번의 기보, 판 사진, 코치와 나눈 말의 글이 이 브라우저에만 기록됩니다. 소리와 API 키는 기록하지 않고, 자동 전송을 켜지 않았다면 직접 보내기 전에는 어디로도 나가지 않습니다.</small></div><p id="err" role="alert" style="color:var(--bad);margin:0"></p>
+  <small>최근 5번의 기보, 카메라 사진, 코치와 나눈 말의 글이 이 브라우저에만 기록됩니다. 소리와 API 키는 기록하지 않고, 자동 전송을 켜지 않았다면 직접 보내기 전에는 어디로도 나가지 않습니다.</small></div><p id="err" role="alert" style="color:var(--bad);margin:0"></p>
 </form>
 <main id="play" hidden>
   <div><div id="cam"><video id="v" playsinline muted></video><canvas id="ov"></canvas></div></div>
@@ -101,4 +102,4 @@ small,.dim{color:var(--dim);font-size:14px;font-weight:400}
     </div>
   </div>
 </main>
-<script type="module" src="app.js?v=2026-12-31h"></script></body></html>
+<script type="module" src="app.js?v=2027-01-02a"></script></body></html>

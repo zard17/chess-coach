@@ -74,8 +74,10 @@ with sync_playwright() as p:
         # 키 있으면: 마이크만, 평가를 말로
         pg.select_option('#grade_','on'); pg.fill('#key','SECRETKEY'); pg.click('#begin'); pg.wait_for_selector('#play:not([hidden])')
         check('마이크만 요청',pg.evaluate('asked.length==1&&asked[0].video===false'))
+        check('예전 설정을 대화형으로 한 번만 바꿈',pg.evaluate("localStorage.getItem('coach.talkative')")=='1')
         zz(.5); mv('f2','f3',2); zz(1); tx=[g['realtimeInput']['text'] for g in got if 'text' in g.get('realtimeInput',{})]
         check('평가를 코치에게 전달',len(tx)==1 and '평가' in tx[0],tx)
+        zz(1); socks[-1].send(json.dumps({'serverContent':{'inputTranscription':{'text':'나이트를 거기로 옮겨 줘'}}}))
         socks[-1].send(json.dumps({'toolCall':{'functionCalls':[{'id':'1','name':'record_move','args':{'from':'b1','to':'c3'}}]}})); zz(4)
         check('말로 두기',len(hist())==4 and hist()[2]=='Nc3',hist())
         pg.click('#new'); zz(.5); check('새 게임',hist()==[] and '백으로' in pg.inner_text('#msg'))
@@ -84,7 +86,7 @@ with sync_playwright() as p:
         g2=c.new_page(); early=[]; g2.route('**/app.js*',lambda r:r.abort()); g2.route('**/firestore.googleapis.com/**',lambda r:(early.append(r.request.post_data),r.fulfill(json={}))); g2.goto(URL); g2.wait_for_timeout(8600)
         check('앱이 안 떠도 알림',early and 'APP-NOT-LOADED' in early[0],early[:1])
         b.close(); print('ALL PASS' if ok else 'SOME FAILED'); sys.exit(not ok)
-    pg.goto(URL); pg.fill('#key','SECRETKEY'); pg.evaluate("localStorage.setItem('coach.chat','key')"); pg.reload(); pg.fill('#key','SECRETKEY'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
+    pg.goto(URL); pg.fill('#key','SECRETKEY'); pg.evaluate("localStorage.setItem('coach.chat','key')"); pg.reload(); pg.fill('#key','SECRETKEY'); pg.select_option('#mic','ptt'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
     pg.screenshot(path='/tmp/'+PART+'_s1.png')
     def corner(u,v):
         q=pg.evaluate('([u,v])=>project(u,v)',[u,v]); r=pg.locator('#ov').bounding_box(); pg.mouse.click(r['x']+q[0]/1280*r['width'],r['y']+q[1]/720*r['height'])
@@ -104,6 +106,10 @@ with sync_playwright() as p:
         end=time.time()+t
         while time.time()<end and not hist().endswith(want): zz(.1)
         check('수 인식 '+want,hist().endswith(want),hist())
+        if not hist().endswith(want):
+            # 읽지 못한 까닭을 기록으로 보여 주고 멈춘다. 뒤의 수는 모두 따라서 틀린다.
+            for l in pg.evaluate("import('./log.js?v='+document.querySelector('meta[name=version]').content).then(m=>m.text())").split('\n')[-14:]: print(l[:330])
+            b.close(); print('SOME FAILED'); sys.exit(1)
     LINE=chess_lines.LINE if PART=='moves' else chess_lines.LINE[:4]
     for k,(fen,want) in enumerate(LINE):
         if k in (2,9,15): pg.evaluate('d=>{S.dx=d[0];S.dy=d[1]}',{2:[14,-9],9:[-22,12],15:[25,20]}[k]); zz(.3)  # 폰이 밀림
@@ -113,11 +119,12 @@ with sync_playwright() as p:
     pg.screenshot(path='/tmp/'+PART+'_s3.png')
     texts=[g['realtimeInput']['text'] for g in got if 'text' in g.get('realtimeInput',{})]
     check('첫인사','시작 인사' in texts[0],len(texts))
-    check('기본 설정에서 매 수마다 말함',len(texts)==len(LINE)+1,(len(texts),texts[1:3]))
+    check('지켜보며 말을 걸음',2<=len(texts)<=len(LINE)+1,(len(texts),texts[1:4]))
+    if PART=='moves': check('실수는 꼭 짚음',any('실수' in t or '체크!' in t for t in texts),[t[:90] for t in texts if '실수' in t or '체크!' in t][:3])
     check('코치 말이 화면에 나옴','살펴볼까요' in pg.inner_text('#said'))
     aud=lambda:sum(1 for g in got if any(base64.b64decode(g.get('realtimeInput',{}).get('audio',{}).get('data',''))))
     check('버튼 전에는 마이크 닫힘',aud()==0)
-    check('알림에 둘 수 있는 첫 수만',all('추천 수: ' not in t or t.count('→')<=3 for t in texts) and not any(x in ' '.join(texts) for x in ('엔진 추천','exd4 ')))
+    check('좌표 없이 말함',not any('→' in t for t in texts))
     check('판 어긋남 오경보 없음','달라' not in pg.inner_text('#msg'),pg.inner_text('#msg'))
     if PART=='moves':
         check('페이지 오류 없음',not errs,errs); b.close(); print('ALL PASS' if ok else 'SOME FAILED'); sys.exit(not ok)
@@ -129,7 +136,7 @@ with sync_playwright() as p:
     # 오인식 감지: 화면 판에만 다른 수를 넣는다
     pg.evaluate('f=>S.fen=f',LINE[1][0]); zz(5)
     while pg.inner_text('#moves')!='1. e4 e5': pg.click('#undo'); zz(.2)
-    zz(3); pg.click('[data-sq=g1]'); pg.click('[data-sq=h3]'); zz(4); check('판 어긋남 감지','달라' in pg.inner_text('#msg') and 'h3' in pg.inner_text('#msg'),pg.inner_text('#msg'))
+    zz(3); pg.click('[data-sq=g1]'); pg.click('[data-sq=h3]'); zz(5); check('판 어긋남 감지','달라' in pg.inner_text('#msg') and 'h3' in pg.inner_text('#msg'),pg.inner_text('#msg'))
     # 말하기 버튼
     zz(2); pg.click('#talk'); zz(1.5); check('버튼 누르면 마이크 열림',aud()>5 and '듣는 중' in pg.inner_text('#talk')); pg.click('#talk'); zz(.3)
     k=aud(); zz(.8); check('다시 누르면 닫힘',aud()==k and any(g.get('realtimeInput',{}).get('audioStreamEnd') for g in got))
@@ -138,7 +145,7 @@ with sync_playwright() as p:
     tr=[g['toolResponse'] for g in got if 'toolResponse' in g]
     check('도구 응답',tr and tr[0]['functionResponses'][0]['response'].get('recommended_now') and 'error' in tr[0]['functionResponses'][1]['response'],json.dumps(tr[0]['functionResponses'][0]['response'],ensure_ascii=False)[:300] if tr else '')
     r0=tr[0]['functionResponses'][0]['response']
-    check('추천 수는 모두 합법수',all(m['move'] in r0['legal_moves'] for m in r0['recommended_now']))
+    check('추천 수는 모두 합법수',all(m in r0['legal_moves'] for m in r0['recommended_now']))
     pg.click('#flag'); zz(.5)
     with pg.expect_download() as dl: pg.click('#send')
     dl.value.save_as('/tmp/coach-log.txt'); L=[json.loads(l) for l in open('/tmp/coach-log.txt')]; T={l['type'] for l in L}
@@ -151,12 +158,18 @@ with sync_playwright() as p:
     pg.click('#forget'); pg.reload(); check('키 지우기',pg.input_value('#key')=='' and pg.is_visible('#keyBox')); pg.fill('#key','SECRETKEY')
     pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
     # 부르면 답하기: 주변 대화에는 소리도 자막도 내지 않는다
-    pg.reload(); pg.select_option('#mic','call'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
+    pg.reload(); pg.select_option('#mic','open'); pg.click('button.main'); pg.wait_for_selector('#play:not([hidden])')
     pg.evaluate('f=>S.fen=f','rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR'); pg.wait_for_selector('#go',state='hidden',timeout=15000); zz(1.5)
     def talk(heard,said):
         for m in ({'inputTranscription':{'text':heard}},{'outputTranscription':{'text':said}},{'turnComplete':True}): socks[-1].send(json.dumps({'serverContent':m}))
         zz(.4); return pg.inner_text('#said')
-    check('주변 대화 무시','저녁' not in talk('오늘 저녁 뭐 먹지','저녁은 파스타')); check('부르면 대답','나이트' in talk('코치 나 뭐 해','나이트를 보세요'))
+    zz(8.5); check('주변 대화 무시','저녁' not in talk('오늘 저녁 메뉴는 파스타 좋겠다','저녁은 파스타')); check('부르지 않아도 규칙 질문에 대답','아니요' in talk('폰은 옆으로 가도 돼?','아니요, 앞으로만 가요')); check('부르면 대답','나이트' in talk('코치 나 뭐 해','나이트를 보세요'))
+    # 둘 수 없는 자리에 놓으면 규칙을 알려 준다
+    got.clear(); pg.evaluate('f=>S.fen=f','rnbqkbnr/pppppppp/8/8/8/P7/1PPPPPPP/RNBQKBNR'.replace('P7/1PPPPPPP','3P4/PPPP1PPP')); zz(4)
+    tx=[g['realtimeInput']['text'] for g in got if 'text' in g.get('realtimeInput',{})]; check('둘 수 없는 수를 바로 설명',any('대각선' in t for t in tx),(pg.inner_text('#msg'),tx))
+    pg.evaluate('f=>S.fen=f','rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR'); zz(1.5); got.clear()
+    for f,w in (('rnbqkbnr/pppppppp/8/8/8/5P2/PPPPP1PP/RNBQKBNR','f3'),('rnbqkbnr/pppp1ppp/8/4p3/8/5P2/PPPPP1PP/RNBQKBNR','e5'),('rnbqkbnr/pppp1ppp/8/4p3/6P1/5P2/PPPPP2P/RNBQKBNR','g4')): play(f,w)
+    zz(1); tx=[g['realtimeInput']['text'] for g in got if 'text' in g.get('realtimeInput',{})]; check('바로 체크메이트 당하는 실수를 짚음',any('바로 체크메이트' in t for t in tx),tx[-1:])
     pg.set_viewport_size({'width':915,'height':412}); zz(.5); pg.screenshot(path='/tmp/'+PART+'_s4.png')
     b.close()
 print('ALL PASS' if ok else 'SOME FAILED'); sys.exit(not ok)
